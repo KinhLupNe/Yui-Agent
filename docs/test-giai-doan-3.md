@@ -15,10 +15,10 @@ copy target\release\yui.exe apps\yui-bar\target\release\
 **Bắt buộc:** mở Notepad với file thử trước khi chạy các lệnh bên dưới, nếu không sẽ báo "không thấy cửa sổ nào khớp "thu"":
 
 ```powershell
-notepad thu.txt
+if (!(Test-Path $env:TEMP\thu.txt)) { New-Item $env:TEMP\thu.txt | Out-Null }; notepad $env:TEMP\thu.txt
 ```
 
-Bấm "Yes" để tạo file mới. Các lệnh bên dưới dùng `--target thu` để nhắm đúng cửa sổ đó.
+File nằm trong thư mục TEMP nên không lẫn vào repo. Để cửa sổ này mở suốt lúc thử. Các lệnh bên dưới dùng `--target thu` để nhắm đúng cửa sổ đó.
 
 ## 1. Test tự động (vài giây)
 
