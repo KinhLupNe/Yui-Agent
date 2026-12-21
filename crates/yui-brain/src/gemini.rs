@@ -24,6 +24,21 @@ pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
 /// has its own free quota per key.
 pub const PLANNER_FALLBACKS: [&str; 3] = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"];
 
+/// Models for the fallback transcription, in order.
+pub const STT_MODELS: [&str; 2] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+
+/// The request that turns one utterance (WAV) into text.
+pub fn stt_body(wav: &[u8]) -> Value {
+    json!({
+        "system_instruction": { "parts": [{ "text": "Transcribe the audio verbatim: a short voice command to a Windows assistant. Output the words exactly as spoken, in the language they were spoken in. Never translate: English words stay English, Vietnamese words stay Vietnamese with full diacritics. Normal punctuation; app names spelled as the apps spell them. Output only the transcript, no quotes or notes. If there is no speech, output nothing." }] },
+        "contents": [{ "role": "user", "parts": [
+            { "inline_data": { "mime_type": "audio/wav", "data": base64(wav) } },
+            { "text": "Transcript (same language as spoken, not translated):" }
+        ] }],
+        "generationConfig": { "maxOutputTokens": 200, "temperature": 0.0, "thinkingConfig": { "thinkingLevel": "minimal" } }
+    })
+}
+
 /// Statuses worth trying another model for: overloaded, rate limited,
 /// server error, model gone.
 fn retryable(status: u16) -> bool {
@@ -326,6 +341,44 @@ impl Gemini {
             .unwrap_or(&self.keys[0])
             .1
             .as_str()
+    }
+
+    /// Every key, in order (for the live socket, which cannot use the
+    /// HTTP agent). Never log these.
+    pub fn keys(&self) -> Vec<String> {
+        self.keys.iter().map(|(_, k)| k.clone()).collect()
+    }
+
+    /// The fallback way to hear the user: one utterance as WAV to a small
+    /// model, key after key, model after model. Returns the text.
+    pub fn transcribe(&self, wav: &[u8]) -> Result<String, String> {
+        let models: Vec<String> = STT_MODELS.iter().map(|m| m.to_string()).collect();
+        let mut last = String::from("không có khóa");
+        for slot in self.slots(&models) {
+            let model = split_slot(&slot).0;
+            let b = stt_body(wav);
+            let resp = self
+                .agent
+                .post(&format!("{BASE}/models/{model}:generateContent"))
+                .header("x-goog-api-key", self.key_for(&slot))
+                .header("content-type", "application/json")
+                .send(b.to_string());
+            let mut resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    last = format!("Gemini: không gọi được: {e}");
+                    continue;
+                }
+            };
+            if let Err(e) = Self::check(&mut resp) {
+                last = e;
+                continue;
+            }
+            let text = resp.body_mut().read_to_string().map_err(|e| format!("Gemini: {e}"))?;
+            let v: Value = serde_json::from_str(&text).map_err(|e| format!("Gemini: trả lời lạ: {e}"))?;
+            return Ok(chunk_text(&v).trim().to_string());
+        }
+        Err(last)
     }
 
     /// Open the connection early (design 3.2). Errors are ignored.

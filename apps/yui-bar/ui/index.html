@@ -11,8 +11,12 @@
   <main id="bar" class="bar idle">
     <form id="form" autocomplete="off">
       <span class="dot" aria-hidden="true"></span>
+      <span class="wave" id="wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <input id="input" type="text" spellcheck="false" placeholder="Nhờ Yui làm gì đó..." aria-label="Yêu cầu cho Yui">
       <kbd class="hint" id="hint">Enter</kbd>
+      <button type="button" class="mic" id="mic" title="Bật/tắt nghe giọng nói" aria-label="Bật hoặc tắt nghe giọng nói" aria-pressed="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg>
+      </button>
     </form>
     <div id="status" class="status" role="status" aria-live="polite"></div>
   </main>

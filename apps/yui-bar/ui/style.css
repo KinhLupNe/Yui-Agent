@@ -101,3 +101,48 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .bar, .working .dot { transition: none; animation: none; }
 }
+
+/* ---- Voice ---- */
+.wave {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  width: 21px;
+}
+.wave i {
+  display: block;
+  width: 3px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--muted);
+  transform: scaleY(0.12);
+  transition: transform 60ms linear, background 120ms ease;
+}
+.voice.idle .dot, .voice.working .dot { display: none; }
+.voice.idle .wave, .voice.working .wave { display: inline-flex; }
+.voice.speaking .wave i { background: var(--accent); }
+.voice.working .wave i { background: var(--accent); opacity: 0.75; }
+
+.mic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.mic:hover { color: var(--fg); }
+.mic:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.voice .mic { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.mic[aria-pressed="false"] svg { opacity: 0.6; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wave i { transition: none; }
+}

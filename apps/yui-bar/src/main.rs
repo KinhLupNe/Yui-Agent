@@ -7,13 +7,23 @@
 //! stays with Yui itself: Esc twice, or touching the mouse to pause.
 //!
 //! The bar is hidden from screen capture like the rest of Yui's overlay.
+//!
+//! Voice: `yui listen --bar` runs for as long as the bar does, so the
+//! microphone is already open when the user starts to speak. It listens
+//! (sends speech to the transcriber) only while the bar is open or Yui is
+//! working; the four-bar wave, the early text and the final sentence come
+//! back as events. A sentence said while Yui works stops the run (barge-in):
+//! "dừng lại" just stops, anything else becomes the next request, with the
+//! one it cut off as context.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -31,6 +41,25 @@ struct Bar {
     target: Mutex<isize>,
     /// A request is running.
     busy: Mutex<bool>,
+    /// The running `yui ask` and its request.
+    run: Mutex<Option<(Arc<Mutex<Child>>, String)>>,
+    /// Said over the running request: run it next.
+    next: Mutex<Option<(String, String)>>,
+    /// The listener's stdin (on / off / quit).
+    ears: Mutex<Option<ChildStdin>>,
+    /// The user wants voice (tray toggle; YUI_VOICE=0 starts it off).
+    voice: AtomicBool,
+    /// What the listener was last told.
+    hearing: Mutex<Option<bool>>,
+}
+
+/// The tray's voice item, to update its text.
+struct VoiceItem(MenuItem<tauri::Wry>);
+
+#[derive(Clone, Serialize)]
+struct LevelEvent {
+    b: [f32; 4],
+    s: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -162,6 +191,7 @@ fn open_bar(app: &AppHandle) {
             win::set_no_activate(h, false);
         }
     }
+    hear(app, true);
     place(&w);
     let _ = w.show();
     let _ = w.set_focus();
@@ -169,13 +199,21 @@ fn open_bar(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn hide(window: WebviewWindow) {
+fn hide(app: AppHandle, window: WebviewWindow) {
     let _ = window.hide();
+    let busy = *app.state::<Bar>().busy.lock().unwrap();
+    hear(&app, busy);
 }
 
 /// Hand the request to `yui ask` and stream what it prints back to the bar.
 #[tauri::command]
-fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) -> Result<(), String> {
+fn submit(
+    app: AppHandle,
+    window: WebviewWindow,
+    bar: State<Bar>,
+    text: String,
+    before: Option<String>,
+) -> Result<(), String> {
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("Bạn chưa nhập gì".into());
@@ -187,10 +225,22 @@ fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) 
         }
         *busy = true;
     }
+    let before = before.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    start_run(&app, &window, text, before).inspect_err(|_| *bar.busy.lock().unwrap() = false)
+}
+
+/// Run `yui ask` (busy is already set).
+fn start_run(app: &AppHandle, window: &WebviewWindow, text: String, before: Option<String>) -> Result<(), String> {
+    let bar = app.state::<Bar>();
     let target = *bar.target.lock().unwrap();
+    // Yui is working: listen for a barge-in.
+    hear(app, true);
 
     let mut cmd = Command::new(yui_exe());
     cmd.arg("ask").arg(&text);
+    if let Some(b) = &before {
+        cmd.arg("--before").arg(b);
+    }
     if target != 0 {
         cmd.arg("--hwnd").arg(target.to_string());
     } else {
@@ -203,24 +253,13 @@ fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) 
     // No stdin: after a pause Yui stops instead of waiting for an answer
     // nobody can type.
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            *bar.busy.lock().unwrap() = false;
-            return Err(format!("không chạy được yui.exe: {e}"));
-        }
-    };
+    no_window(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("không chạy được yui.exe: {e}"))?;
 
     // Give the target its focus back; the bar keeps showing progress.
     #[cfg(windows)]
     {
-        if let Some(h) = win::hwnd(&window) {
+        if let Some(h) = win::hwnd(window) {
             win::set_no_activate(h, true);
         }
         win::activate(target);
@@ -239,15 +278,204 @@ fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) 
     };
     let out = child.stdout.take().map(|o| pipe(Box::new(o), false, app.clone()));
     let err = child.stderr.take().map(|e| pipe(Box::new(e), true, app.clone()));
+    let child = Arc::new(Mutex::new(child));
+    *bar.run.lock().unwrap() = Some((Arc::clone(&child), text));
+    let app = app.clone();
+    let window = window.clone();
     std::thread::spawn(move || {
-        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        let code = loop {
+            if let Ok(Some(s)) = child.lock().unwrap().try_wait() {
+                break s.code().unwrap_or(-1);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        };
         for t in [out, err].into_iter().flatten() {
             let _ = t.join();
         }
-        *app.state::<Bar>().busy.lock().unwrap() = false;
+        let bar = app.state::<Bar>();
+        *bar.run.lock().unwrap() = None;
+        // Said over the run: the next request starts at once.
+        if let Some((next, before)) = bar.next.lock().unwrap().take() {
+            let _ = app.emit_to("bar", "yui-restart", next.clone());
+            if start_run(&app, &window, next, Some(before)).is_ok() {
+                return;
+            }
+        }
+        *bar.busy.lock().unwrap() = false;
         let _ = app.emit_to("bar", "yui-done", DoneEvent { code });
     });
     Ok(())
+}
+
+fn no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// The user said something while Yui works: stop the run, and if it was
+/// more than "stop", run it next with the cut-off request as context.
+#[tauri::command]
+fn barge(app: AppHandle, bar: State<Bar>, text: String) -> Result<bool, String> {
+    let text = text.trim().to_string();
+    let Some((child, running)) = bar.run.lock().unwrap().clone() else {
+        return Err("Yui không làm gì".into());
+    };
+    let stop_only = yui_core::voice::is_stop(&text);
+    if !stop_only {
+        *bar.next.lock().unwrap() = Some((text, running));
+    }
+    let pid = child.lock().unwrap().id();
+    #[cfg(windows)]
+    let signalled = yui_win::signal::send_stop(pid);
+    #[cfg(not(windows))]
+    let signalled = {
+        let _ = pid;
+        false
+    };
+    // Yui lets go of keys and stops within a moment; if it is stuck in a
+    // network call, end it.
+    let _ = app;
+    std::thread::spawn(move || {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(if signalled { 3000 } else { 0 }) {
+            if !matches!(child.lock().unwrap().try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.lock().unwrap().kill();
+    });
+    Ok(stop_only)
+}
+
+/// Tell the listener to listen or not (only what changes is sent).
+fn hear(app: &AppHandle, on: bool) {
+    let bar = app.state::<Bar>();
+    let on = on && bar.voice.load(Ordering::SeqCst);
+    let mut last = bar.hearing.lock().unwrap();
+    if *last == Some(on) {
+        return;
+    }
+    if let Some(stdin) = bar.ears.lock().unwrap().as_mut()
+        && writeln!(stdin, "{}", if on { "on" } else { "off" }).is_ok()
+    {
+        let _ = stdin.flush();
+        *last = Some(on);
+    }
+}
+
+/// The bar asks to listen (open) or not (hidden). While Yui works it
+/// always listens.
+#[tauri::command]
+fn listen(app: AppHandle, bar: State<Bar>, on: bool) -> bool {
+    let busy = *bar.busy.lock().unwrap();
+    hear(&app, on || busy);
+    bar.voice.load(Ordering::SeqCst)
+}
+
+/// The mic button and the tray item.
+#[tauri::command]
+fn toggle_voice(app: AppHandle) -> bool {
+    set_voice(&app, !app.state::<Bar>().voice.load(Ordering::SeqCst))
+}
+
+fn set_voice(app: &AppHandle, on: bool) -> bool {
+    let bar = app.state::<Bar>();
+    bar.voice.store(on, Ordering::SeqCst);
+    let visible = app
+        .get_webview_window("bar")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let busy = *bar.busy.lock().unwrap();
+    // Force a resend.
+    *bar.hearing.lock().unwrap() = None;
+    hear(app, visible || busy);
+    if let Some(item) = app.try_state::<VoiceItem>() {
+        let _ = item.0.set_text(voice_label(on));
+    }
+    let _ = app.emit_to("bar", "voice-state", on);
+    on
+}
+
+fn voice_label(on: bool) -> &'static str {
+    if on {
+        "Nghe giọng nói: đang bật (bấm để tắt)"
+    } else {
+        "Nghe giọng nói: đang tắt (bấm để bật)"
+    }
+}
+
+/// Start `yui listen --bar` and turn what it says into events. Restarted
+/// if it ends, a few times.
+fn start_ears(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut starts = 0;
+        loop {
+            starts += 1;
+            let mut cmd = Command::new(yui_exe());
+            cmd.arg("listen").arg("--bar");
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            no_window(&mut cmd);
+            let Ok(mut child) = cmd.spawn() else {
+                let _ = app.emit_to("bar", "voice-error", "không chạy được phần nghe (yui.exe)".to_string());
+                return;
+            };
+            let bar = app.state::<Bar>();
+            *bar.ears.lock().unwrap() = child.stdin.take();
+            *bar.hearing.lock().unwrap() = None;
+            let visible = app
+                .get_webview_window("bar")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            hear(&app, visible || *bar.busy.lock().unwrap());
+            if let Some(o) = child.stdout.take() {
+                for line in BufReader::new(o).lines().map_while(Result::ok) {
+                    ear_line(&app, &line);
+                }
+            }
+            let _ = child.wait();
+            *bar.ears.lock().unwrap() = None;
+            if starts >= 5 {
+                let _ = app.emit_to("bar", "voice-error", "phần nghe dừng nhiều lần, đã tắt".to_string());
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
+fn ear_line(app: &AppHandle, line: &str) {
+    let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let rest = rest.to_string();
+    let _ = match kind {
+        "L" => {
+            let v: Vec<f32> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() < 5 {
+                return;
+            }
+            app.emit_to(
+                "bar",
+                "voice-level",
+                LevelEvent {
+                    b: [v[0], v[1], v[2], v[3]],
+                    s: v[4] > 0.5,
+                },
+            )
+        }
+        "S" => app.emit_to("bar", "voice-start", ()),
+        "I" => app.emit_to("bar", "voice-interim", rest),
+        "F" => app.emit_to("bar", "voice-final", rest),
+        "X" => app.emit_to("bar", "voice-none", ()),
+        "N" => app.emit_to("bar", "voice-note", rest),
+        "E" => app.emit_to("bar", "voice-error", rest),
+        _ => return,
+    };
 }
 
 fn main() {
@@ -266,8 +494,11 @@ fn main() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![submit, hide])
+        .invoke_handler(tauri::generate_handler![submit, hide, barge, listen, toggle_voice])
         .setup(move |app| {
+            let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
+            app.state::<Bar>().voice.store(voice_on, Ordering::SeqCst);
+            start_ears(app.handle().clone());
             // The user's choice first, then the defaults.
             let mut tried = Vec::new();
             let mut chosen: Option<String> = None;
@@ -301,8 +532,10 @@ fn main() {
                 None => "Yui: bấm vào đây để mở thanh lệnh (chưa đăng ký được phím tắt)".to_string(),
             };
             let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
+            let voice = MenuItem::with_id(app, "voice", voice_label(voice_on), true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &voice, &quit])?;
+            app.manage(VoiceItem(voice.clone()));
             let mut tray = TrayIconBuilder::with_id("yui")
                 .tooltip(tip)
                 .menu(&menu)
@@ -320,7 +553,16 @@ fn main() {
                 })
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => open_bar(app),
-                    "quit" => app.exit(0),
+                    "voice" => {
+                        let on = !app.state::<Bar>().voice.load(Ordering::SeqCst);
+                        set_voice(app, on);
+                    }
+                    "quit" => {
+                        if let Some(stdin) = app.state::<Bar>().ears.lock().unwrap().as_mut() {
+                            let _ = writeln!(stdin, "quit");
+                        }
+                        app.exit(0)
+                    }
                     _ => {}
                 });
             if let Some(icon) = app.default_window_icon() {

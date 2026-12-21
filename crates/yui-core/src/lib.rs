@@ -18,3 +18,4 @@ pub mod stream;
 pub mod table;
 pub mod typing;
 pub mod verify;
+pub mod voice;

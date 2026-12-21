@@ -16,6 +16,8 @@ serde_json.workspace = true
 # the client compiles without TLS (only the pure parts are used there).
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip"] }
+# The live transcription socket (wss through SChannel too).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "3.6", default-features = false }
