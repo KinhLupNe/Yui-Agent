@@ -142,6 +142,7 @@ enum Job {
         question: String,
     },
     Target(isize),
+    Bar(isize),
 }
 
 enum FromHands {
@@ -216,6 +217,8 @@ struct Hands {
     places: HashMap<String, Place>,
     next_t: u32,
     last_note: String,
+    /// The Yui bar's window: drawings stay off it.
+    bar: isize,
 }
 
 impl Hands {
@@ -223,7 +226,24 @@ impl Hands {
         let Some(s) = &self.s else { return };
         let title = focus::title(s.target);
         let exe = focus::exe_name(focus::pid_of(s.target)).unwrap_or_default();
-        let note = realtime::screen_note(&title, &exe, &s.table_lines());
+        let mut note = realtime::screen_note(&title, &exe, &s.table_lines());
+        // Layout for drawing (Skydive 4.2): the picture size, what is drawn
+        // now and where the bar is, in the same pixels as the table.
+        let (w, h) = (s.frame.width, s.frame.height);
+        note.push_str(&format!("Picture: {w}x{h} px; ink 3 px; labels about 15 px high.\n"));
+        let bar = Win(self.bar);
+        if self.bar != 0 && focus::visible(bar) {
+            let r = focus::window_rect(bar);
+            let (x0, y0) = s.frame.to_image(r.x as f64, r.y as f64);
+            let (x1, y1) = s.frame.to_image((r.x + r.w) as f64, (r.y + r.h) as f64);
+            if x1 > 0 && y1 > 0 && x0 < w && y0 < h {
+                note.push_str(&format!("Yui bar covers {x0},{y0} to {x1},{y1}: never draw there.\n"));
+            }
+        }
+        let drawn = layer1::describe();
+        if !drawn.is_empty() {
+            note.push_str(&format!("Drawn now: {}\n", drawn.join("; ")));
+        }
         if note != self.last_note {
             self.last_note = note.clone();
             let _ = self.tx.send(FromHands::Screen(note));
@@ -497,6 +517,14 @@ impl Hands {
             }
         }
         s.end();
+        if !ok {
+            // Skydive 3.5: no blind repeats after a cut.
+            out.push(
+                "Các dòng còn lại của lần này đã bỏ qua; phím và nút chuột đang giữ đã được nhả. \
+                 Những dòng trước có thể đã có hiệu lực: nhìn khung hình mới rồi mới quyết định, đừng lặp lại mù quáng."
+                    .into(),
+            );
+        }
         if state::control() == Control::Paused {
             state::set_control(Control::Idle);
         }
@@ -569,6 +597,7 @@ fn hands(rx: Receiver<Job>, tx: Sender<FromHands>, brain: Arc<Gemini>, barge: Ar
         places: HashMap::new(),
         next_t: 0,
         last_note: String::new(),
+        bar: 0,
     };
     let _ = h.aim(target);
     loop {
@@ -590,6 +619,10 @@ fn hands(rx: Receiver<Job>, tx: Sender<FromHands>, brain: Arc<Gemini>, barge: Ar
         let msg = match job {
             Job::Target(t) => {
                 let _ = h.aim(t);
+                continue;
+            }
+            Job::Bar(b) => {
+                h.bar = b;
                 continue;
             }
             Job::Act { id, name, lines, draw } => {
@@ -696,6 +729,7 @@ enum Ctl {
     Off,
     Quit,
     Target(isize),
+    Bar(isize),
     Text(String),
 }
 
@@ -713,6 +747,10 @@ fn controls(bar: bool) -> Receiver<Ctl> {
                     "quit" => Ctl::Quit,
                     "target" => match rest.trim().parse() {
                         Ok(h) => Ctl::Target(h),
+                        Err(_) => continue,
+                    },
+                    "bar" => match rest.trim().parse() {
+                        Ok(h) => Ctl::Bar(h),
                         Err(_) => continue,
                     },
                     "text" if !rest.trim().is_empty() => Ctl::Text(rest.trim().to_string()),
@@ -1020,6 +1058,9 @@ pub fn main(args: &Args) -> ExitCode {
                         target = h;
                         let _ = jtx.send(Job::Target(h));
                     }
+                }
+                Ok(Ctl::Bar(h)) => {
+                    let _ = jtx.send(Job::Bar(h));
                 }
                 Ok(Ctl::Text(t)) => {
                     out.line('U', &t);

@@ -54,6 +54,12 @@ pub fn foreground() -> Win {
     }
 }
 
+/// Whether the window is shown (and not minimized).
+pub fn visible(w: Win) -> bool {
+    // SAFETY: plain queries; any value is safe to pass.
+    exists(w) && unsafe { IsWindowVisible(w.hwnd()).as_bool() && !IsIconic(w.hwnd()).as_bool() }
+}
+
 /// Whether the handle still names a window.
 pub fn exists(w: Win) -> bool {
     // SAFETY: a plain query; any value is safe to pass.

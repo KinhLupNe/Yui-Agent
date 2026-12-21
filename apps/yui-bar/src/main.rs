@@ -364,11 +364,25 @@ fn barge(app: AppHandle, bar: State<Bar>, text: String) -> Result<bool, String> 
 fn tell_target(app: &AppHandle) {
     let bar = app.state::<Bar>();
     let target = *bar.target.lock().unwrap();
-    if target != 0
-        && bar.live.load(Ordering::SeqCst)
+    // The bar's own window: Yui keeps its drawings off it.
+    #[cfg(windows)]
+    let own = app
+        .get_webview_window("bar")
+        .as_ref()
+        .and_then(win::hwnd)
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let own = 0isize;
+    if bar.live.load(Ordering::SeqCst)
         && let Some(stdin) = bar.ears.lock().unwrap().as_mut()
     {
-        let _ = writeln!(stdin, "target {target}");
+        if target != 0 {
+            let _ = writeln!(stdin, "target {target}");
+        }
+        if own != 0 {
+            let _ = writeln!(stdin, "bar {own}");
+        }
         let _ = stdin.flush();
     }
 }
