@@ -5,7 +5,7 @@ Toàn bộ phần thử đều làm trong app, giống như khi dùng thật. B�
 ## Chuẩn bị (một lần)
 
 - Mở app **Yui** bằng shortcut Yui ở Desktop. Biểu tượng Yui hiện ở khay hệ thống, góc dưới phải.
-- Mở một cửa sổ Notepad trống để Yui làm việc trong đó. Đừng dùng tab có ghi chú thật của bạn.
+- Bấm **Ctrl+Alt+Y**, gõ `mở notepad` rồi Enter để có một cửa sổ Notepad cho Yui làm việc. Nếu Notepad mở ra tab có ghi chú thật của bạn, bấm Ctrl+N để có tab trống.
 
 Mỗi lần thử: bấm vào Notepad, bấm **Ctrl+Alt+Y**, gõ câu, rồi Enter.
 
@@ -31,7 +31,7 @@ Mỗi câu cần hỏi model nên mất khoảng 3 đến 8 giây.
 
 ---
 
-## Phụ lục: chỉ dùng khi app không chạy được
+## Phụ lục cho dev: chỉ dùng khi app không chạy được
 
 Phần này dành cho lúc cần tìm lỗi từng bộ phận. Mình sẽ nói khi nào bạn cần đến nó. Chạy trong PowerShell ở thư mục `D:\Project\YuiAgent\yui-pr1`, với một cửa sổ Notepad đang mở có chữ "thu" trong tên:
 
