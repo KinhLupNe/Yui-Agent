@@ -12,7 +12,8 @@
 
 param([switch]$Model, [switch]$Gate, [switch]$NoBuild)
 
-$ErrorActionPreference = 'Stop'
+# Not 'Stop': Windows PowerShell turns a program's stderr into errors.
+$ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -57,7 +58,7 @@ Start-Sleep -Milliseconds 300
 
 function Ask($req, [int]$want = 0) {
     $out = & $yui ask $req --target $name --log $log 2>&1 | Out-String
-    if ($LASTEXITCODE -ne $want) { throw "exit $LASTEXITCODE: $($out.Trim() -split "`n" | Select-Object -Last 1)" }
+    if ($LASTEXITCODE -ne $want) { throw "exit ${LASTEXITCODE}: $($out.Trim() -split "`n" | Select-Object -Last 1)" }
     $true
 }
 function Content { ([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8)) -replace "`r`n", "`n" }
