@@ -12,7 +12,13 @@ cargo build --release
 copy target\release\yui.exe apps\yui-bar\target\release\
 ```
 
-Mở một tab Notepad trống để thử (ví dụ `notepad thu.txt`). Các lệnh bên dưới dùng `--target thu` để nhắm đúng tab đó.
+**Bắt buộc:** mở Notepad với file thử trước khi chạy các lệnh bên dưới, nếu không sẽ báo "không thấy cửa sổ nào khớp "thu"":
+
+```powershell
+notepad thu.txt
+```
+
+Bấm "Yes" để tạo file mới. Các lệnh bên dưới dùng `--target thu` để nhắm đúng cửa sổ đó.
 
 ## 1. Test tự động (vài giây)
 

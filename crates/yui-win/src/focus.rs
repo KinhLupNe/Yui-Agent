@@ -223,7 +223,7 @@ pub fn find(query: &str) -> Result<Win, String> {
         .into_iter()
         .find(|(w, _, _)| pid_of(*w) != me)
         .map(|(w, _, _)| w)
-        .ok_or_else(|| format!("không thấy cửa sổ nào khớp \"{query}\""))
+        .ok_or_else(|| format!("không thấy cửa sổ nào khớp \"{query}\": mở cửa sổ đó trước (ví dụ: notepad {query}.txt), hoặc bỏ --target để dùng cửa sổ đang ở trước"))
 }
 
 fn try_foreground(w: Win) -> bool {
