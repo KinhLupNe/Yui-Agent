@@ -213,14 +213,15 @@ impl Gemini {
 
     /// Stream from the first model in `models` that answers. A model that
     /// is overloaded, rate limited or unreachable before any text arrives
-    /// is skipped for the next; `on_skip(model, error, ms)` hears about it.
+    /// is skipped for the next. `on_fail(model, error, ms)` hears about every
+    /// model that failed, skipped or not.
     /// Returns the model that answered.
     pub fn stream_any(
         &self,
         models: &[String],
         r: &Request,
         on_text: &mut dyn FnMut(&str) -> bool,
-        on_skip: &mut dyn FnMut(&str, &str, f64),
+        on_fail: &mut dyn FnMut(&str, &str, f64),
     ) -> Result<(String, Timing), String> {
         let mut errors = Vec::new();
         for (i, model) in models.iter().enumerate() {
@@ -233,6 +234,7 @@ impl Gemini {
             match self.stream(model, r, &mut relay) {
                 Ok(t) => return Ok((model.clone(), t)),
                 Err(e) => {
+                    on_fail(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
                     let last = i + 1 == models.len();
                     if got_text || last || !Self::worth_another(&e) {
                         if errors.is_empty() {
@@ -241,7 +243,6 @@ impl Gemini {
                         errors.push(format!("{model}: {e}"));
                         return Err(errors.join("; "));
                     }
-                    on_skip(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
                     errors.push(format!("{model}: {e}"));
                 }
             }
@@ -254,6 +255,14 @@ impl Gemini {
     }
 
     pub fn worth_another(e: &str) -> bool {
+        let l = e.to_lowercase();
+        // An overload reported inside the stream, or a dropped stream.
+        if ["high demand", "overloaded", "unavailable", "mất kết nối giữa chừng"]
+            .iter()
+            .any(|k| l.contains(k))
+        {
+            return true;
+        }
         if let Some(rest) = e.strip_prefix("Gemini HTTP ") {
             return rest.get(..3).and_then(|c| c.parse().ok()).is_some_and(retryable);
         }
@@ -377,6 +386,9 @@ mod tests {
         assert!(Gemini::worth_another("Gemini HTTP 503: overloaded"));
         assert!(Gemini::worth_another("Gemini HTTP 429: quota"));
         assert!(Gemini::worth_another("Gemini: không gọi được: timeout"));
+        assert!(Gemini::worth_another(
+            "Gemini: This model is currently experiencing high demand."
+        ));
         assert!(!Gemini::worth_another("Gemini HTTP 400: bad request"));
         assert!(!Gemini::worth_another("Gemini HTTP 403: key"));
     }

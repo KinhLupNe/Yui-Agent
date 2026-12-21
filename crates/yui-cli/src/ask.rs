@@ -260,6 +260,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         };
 
         let mut s_notes: Vec<String> = Vec::new();
+        let mut busy_now: Vec<String> = Vec::new();
         let mut stream = LineStream::new();
         let mut guard = StreamGuard::new();
         let mut end: Option<TurnEnd> = None;
@@ -408,16 +409,25 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 true
             },
             &mut |m, e, ms| {
-                s_notes.push(format!("planner {m} bỏ qua sau {ms:.0} ms: {e}"));
+                s_notes.push(format!("planner {m} lỗi sau {ms:.0} ms: {e}"));
                 if Gemini::worth_another(e) {
-                    mark_busy(m);
+                    busy_now.push(m.to_string());
                 }
             },
         );
         for n in s_notes.drain(..) {
             s.log_note(Stage::Model, n);
         }
-        if let Some(item) = stream.finish() {
+        // Busy models go last, for this run and the next few minutes.
+        for m in busy_now.drain(..) {
+            mark_busy(&m);
+            planners.retain(|p| *p != m);
+            planners.push(m);
+        }
+        // A stream cut by an error leaves a half-written line: drop it.
+        if streamed.is_ok()
+            && let Some(item) = stream.finish()
+        {
             on_item(item, s, &mut history);
         }
         match &streamed {
@@ -440,7 +450,15 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             Err(e) => {
                 s.log_note(Stage::Model, format!("planner lỗi: {e}"));
                 if end.is_none() {
-                    break fail(format!("✗ Gọi model lỗi: {e}"), 1);
+                    if !Gemini::worth_another(e) {
+                        break fail(format!("✗ Gọi model lỗi: {e}"), 1);
+                    }
+                    // Every model is busy, or the stream broke: wait a
+                    // little and look again (counts as a failed turn).
+                    println!("⏳ Model đang bận, thử lại sau 2 giây...");
+                    std::thread::sleep(Duration::from_secs(2));
+                    note = Some("lượt trước bị ngắt vì model bận; xem lịch sử để biết bước nào đã xong".into());
+                    end = Some(TurnEnd::Failed);
                 }
             }
         }
