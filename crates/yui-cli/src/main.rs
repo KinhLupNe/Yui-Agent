@@ -465,8 +465,10 @@ pub(crate) mod platform {
             match s.run(lines, from, &mut print_report) {
                 Outcome::Done => {
                     println!("Xong.");
-                    if !s.shapes().is_empty() {
-                        println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+                    if s.on_screen() {
+                        if !s.shapes().is_empty() {
+                            println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+                        }
                         s.linger(Duration::from_secs(30));
                         s.end();
                     }

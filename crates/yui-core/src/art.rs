@@ -90,6 +90,28 @@ impl Canvas {
         }
     }
 
+    /// Like fill_sdf, with a colour per pixel.
+    pub(crate) fn paint_sdf(
+        &mut self,
+        bx: (f64, f64, f64, f64),
+        sdf: impl Fn(f64, f64) -> f64,
+        mut color: impl FnMut(f64, f64) -> Rgba,
+    ) {
+        let x0 = bx.0.floor().max(0.0) as usize;
+        let y0 = bx.1.floor().max(0.0) as usize;
+        let x1 = (bx.2.ceil().max(0.0) as usize).min(self.w);
+        let y1 = (bx.3.ceil().max(0.0) as usize).min(self.h);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+                let cov = (0.5 - sdf(fx, fy)).clamp(0.0, 1.0) as f32;
+                if cov > 0.0 {
+                    self.blend(x, y, color(fx, fy), cov);
+                }
+            }
+        }
+    }
+
     pub fn disc(&mut self, cx: f64, cy: f64, r: f64, c: Rgba) {
         self.fill_sdf((cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0), c, |x, y| {
             ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r
