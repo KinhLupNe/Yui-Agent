@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use yui_core::art::Canvas;
 use yui_core::board::{self, Board, BoardSurface, Fit};
@@ -17,9 +18,17 @@ use yui_core::frame::{self, Rgb};
 #[derive(Default)]
 pub struct Boards {
     pub board: Mutex<Board>,
-    /// Where the board's picture is on screen, in physical pixels
+    /// Where the board's picture is inside its window, in physical pixels
     /// (x, y, w, h), as the window last told.
     pub view: Mutex<Option<(f64, f64, f64, f64)>>,
+}
+
+/// Where the board's picture is on screen now, in physical pixels: the
+/// window may have moved since it last told.
+fn view(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
+    let (x, y, w, h) = (*app.state::<Boards>().view.lock().unwrap())?;
+    let pos = app.get_webview_window("board")?.inner_position().ok()?;
+    Some((pos.x as f64 + x, pos.y as f64 + y, w, h))
 }
 
 /// `Documents\Yui\Boards`.
@@ -37,12 +46,31 @@ pub fn open_window(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let _ = tauri::WebviewWindowBuilder::new(app, "board", tauri::WebviewUrl::App("board.html".into()))
+    let Ok(w) = tauri::WebviewWindowBuilder::new(app, "board", tauri::WebviewUrl::App("board.html".into()))
         .title("Yui: bảng vẽ")
         .inner_size(1200.0, 820.0)
         .min_inner_size(640.0, 460.0)
-        .build();
+        .build()
+    else {
+        return;
+    };
+    // A moved window moves its paper: tell yui.exe once the move settles.
+    let handle = app.clone();
+    w.on_window_event(move |e| {
+        if let tauri::WindowEvent::Moved(_) = e {
+            let seq = MOVES.fetch_add(1, Ordering::SeqCst) + 1;
+            let app = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                if MOVES.load(Ordering::SeqCst) == seq {
+                    tell_yui(&app, "");
+                }
+            });
+        }
+    });
 }
+
+static MOVES: AtomicU64 = AtomicU64::new(0);
 
 fn close_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("board") {
@@ -89,14 +117,20 @@ fn info(app: &AppHandle) -> Info {
 
 /// Tell the window to redraw and yui.exe what is on the board.
 fn changed(app: &AppHandle, note: &str) {
+    let _ = app.emit_to("board", "board-changed", info(app));
+    tell_yui(app, note);
+}
+
+/// yui.exe's copy of the board state: what is on it and where its paper is.
+fn tell_yui(app: &AppHandle, note: &str) {
     let i = info(app);
-    let _ = app.emit_to("board", "board-changed", i.clone());
     let shapes = app.state::<Boards>().board.lock().unwrap().describe();
     let state = serde_json::json!({
         "open": i.open,
         "name": i.name,
         "shapes": shapes,
         "files": i.files,
+        "view": view(app).map(|(x, y, w, h)| [x.round(), y.round(), w.round(), h.round()]),
         "note": note,
     });
     crate::tell_ears(app, &format!("boardstate {state}"));
@@ -165,7 +199,7 @@ pub fn from_yui(app: &AppHandle, rest: &str) {
 
 /// A draw line in physical screen pixels, put on the board.
 fn draw_physical(app: &AppHandle, line: &str) -> String {
-    let Some((vx, vy, vw, vh)) = *app.state::<Boards>().view.lock().unwrap() else {
+    let Some((vx, vy, vw, vh)) = view(app) else {
         return "lỗi: bảng vẽ chưa hiện trên màn hình (board open trước)".into();
     };
     let k = board::W / vw.max(1.0);
@@ -240,10 +274,19 @@ fn text_mask(_t: &str, _px: f64, _bold: bool) -> yui_core::draw::Mask {
 /// it into physical screen pixels for Yui's drawings.
 #[tauri::command]
 pub fn board_view(window: tauri::WebviewWindow, boards: State<Boards>, x: f64, y: f64, w: f64, h: f64) {
-    let (Ok(pos), Ok(k)) = (window.inner_position(), window.scale_factor()) else {
+    let Ok(k) = window.scale_factor() else {
         return;
     };
-    *boards.view.lock().unwrap() = Some((pos.x as f64 + x * k, pos.y as f64 + y * k, w * k, h * k));
+    let v = Some((x * k, y * k, w * k, h * k));
+    let new = {
+        let mut cur = boards.view.lock().unwrap();
+        let new = *cur != v;
+        *cur = v;
+        new
+    };
+    if new {
+        tell_yui(window.app_handle(), "");
+    }
 }
 
 /// A line the person drew with the mouse, in board units.

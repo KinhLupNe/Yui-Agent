@@ -157,6 +157,8 @@ enum Job {
     },
     Target(isize),
     Bar(isize),
+    /// Where the board's paper is on screen (physical px), None when closed.
+    BoardView(Option<(f64, f64, f64, f64)>),
 }
 
 enum FromHands {
@@ -400,6 +402,8 @@ struct Hands {
     last_note: String,
     /// The Yui bar's window: drawings stay off it.
     bar: isize,
+    /// The drawing board's paper on screen (physical px x, y, w, h).
+    board_view: Option<(f64, f64, f64, f64)>,
     /// The last frame sent to the model (the Frame Fence compares with it).
     seen: Arc<Mutex<Option<Arc<Rgb>>>>,
 }
@@ -428,6 +432,11 @@ impl Hands {
                 ));
             }
         }
+        if let Some((x0, y0, x1, y1)) = self.paper_in_picture(&pic) {
+            note.push_str(&format!(
+                "Board paper: {x0},{y0}-{x1},{y1}: board lines go inside it.\n"
+            ));
+        }
         let drawn: Vec<String> = layer1::describe()
             .iter()
             .map(|d| d.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
@@ -439,6 +448,14 @@ impl Hands {
             self.last_note = note.clone();
             let _ = self.tx.send(FromHands::Screen(note));
         }
+    }
+
+    /// The board's paper in picture px, when the board is open and shown.
+    fn paper_in_picture(&self, pic: &Picture) -> Option<(i64, i64, i64, i64)> {
+        let (x, y, w, h) = self.board_view?;
+        let (x0, y0) = pic.of_physical(x, y);
+        let (x1, y1) = pic.of_physical(x + w, y + h);
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
     }
 
     /// Work on window `h` from now on.
@@ -1112,6 +1129,10 @@ impl Hands {
             return ("lỗi: chưa thấy màn hình".into(), false);
         };
         let reg = s.frame.region;
+        let pic = Picture::of(s);
+        // Unknown right after "open": the bar then checks it itself.
+        let view = self.board_view;
+        let paper = self.paper_in_picture(&pic);
         let mut out = Vec::new();
         for (i, src) in text.lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {
             let px = match self.picture_line(src, true) {
@@ -1121,7 +1142,24 @@ impl Hands {
             let f = |x: f64, y: f64| (reg.x as f64 + x, reg.y as f64 + y);
             let line = match parse_line(&px) {
                 Ok(Command::Draw(sh)) => match sh.mapped(&f, 1.0) {
-                    Some(sh) => sh.to_string(),
+                    Some(sh) => {
+                        if let (Some((x0, y0, x1, y1)), Some((vx, vy, vw, vh))) = (sh.bounds(), view) {
+                            let tol = 4.0;
+                            if x0 < vx - tol || y0 < vy - tol || x1 > vx + vw + tol || y1 > vy + vh + tol {
+                                let rect = paper
+                                    .map(|(a, b, c, d)| format!("picture {a},{b} → {c},{d}"))
+                                    .unwrap_or_else(|| "ngoài khung hình hiện tại".into());
+                                return (
+                                    format!(
+                                        "lỗi ở dòng {} ({src}): ra ngoài giấy của bảng vẽ. Giấy nằm ở {rect}; vẽ lại cả sơ đồ trong khung đó. Chưa vẽ dòng nào.",
+                                        i + 1
+                                    ),
+                                    false,
+                                );
+                            }
+                        }
+                        sh.to_string()
+                    }
                     None => return (format!("lỗi ở dòng {}: bảng vẽ không có #N", i + 1), false),
                 },
                 Ok(Command::Edit(e)) => e.mapped(&f).to_string(),
@@ -1227,6 +1265,7 @@ fn hands(
         next_t: 0,
         last_note: String::new(),
         bar: 0,
+        board_view: None,
         seen,
     };
     let _ = h.aim(target);
@@ -1254,6 +1293,13 @@ fn hands(
             }
             Job::Bar(b) => {
                 h.bar = b;
+                continue;
+            }
+            Job::BoardView(v) => {
+                if h.board_view != v {
+                    h.board_view = v;
+                    h.send_screen();
+                }
                 continue;
             }
             Job::Act { id, name, lines, draw } => {
@@ -1816,6 +1862,7 @@ pub fn main(args: &Args) -> ExitCode {
                     let _ = jtx.send(Job::Bar(h));
                 }
                 Ok(Ctl::BoardState(j)) => {
+                    let _ = jtx.send(Job::BoardView(board_view(&j)));
                     let note = board_note(&j);
                     trace::note(L::Bar, L::Core, "trạng thái bảng vẽ", &note);
                     pending_board = Some(note);
@@ -2752,6 +2799,17 @@ fn finish_heard(heard: &mut Transcript, out: &Out, request: &mut Option<i64>, re
 }
 
 /// "dừng": stop the act in progress, the background task and what waits.
+/// The board paper's place on screen from the bar's state, if open.
+fn board_view(j: &str) -> Option<(f64, f64, f64, f64)> {
+    let v = serde_json::from_str::<Value>(j).ok()?;
+    if v["open"].as_bool() != Some(true) {
+        return None;
+    }
+    let a = v["view"].as_array()?;
+    let n: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+    (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| (n[0], n[1], n[2], n[3]))
+}
+
 /// The bar's board state (JSON) as a note for the model.
 fn board_note(j: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(j) else {
