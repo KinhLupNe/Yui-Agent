@@ -185,6 +185,20 @@ const TERMINAL_CLASSES: [&str; 3] = [
 ];
 
 /// A window's class name.
+/// The taskbar, the tray and its overflow flyout, and menus: never a
+/// window to work on (they come to the front when the tray menu opens).
+pub fn is_shell_surface(w: Win) -> bool {
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Xaml_WindowedPopupClass",
+        "#32768",
+    ]
+    .contains(&class_of(w).as_str())
+}
+
 pub fn class_of(w: Win) -> String {
     let mut buf = [0u16; 128];
     // SAFETY: a buffer of known size.

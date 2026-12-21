@@ -207,15 +207,7 @@ mod win {
     /// bar is opened from the tray menu).
     pub fn foreground() -> isize {
         let w = yui_win::focus::foreground();
-        let class = yui_win::focus::class_of(w);
-        if [
-            "Shell_TrayWnd",
-            "Shell_SecondaryTrayWnd",
-            "NotifyIconOverflowWindow",
-            "#32768",
-        ]
-        .contains(&class.as_str())
-        {
+        if yui_win::focus::is_shell_surface(w) {
             return 0;
         }
         w.0
