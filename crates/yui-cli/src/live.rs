@@ -219,9 +219,6 @@ struct Hands {
     last_note: String,
     /// The Yui bar's window: drawings stay off it.
     bar: isize,
-    /// A second reader for the taskbar (the session's own reader keeps the
-    /// window's table).
-    tray: Option<uia::Uia>,
 }
 
 impl Hands {
@@ -291,12 +288,6 @@ impl Hands {
         if let Some(p) = self.places.get(desc.trim()) {
             return Ok(p.clone());
         }
-        // "icon Claude dưới taskbar": the taskbar first.
-        if mentions_taskbar(desc)
-            && let Some(p) = self.on_taskbar(desc)
-        {
-            return Ok(p);
-        }
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
         let rows: Vec<(u32, &str, &str)> = s.table.iter().map(|e| (e.id, e.role, e.name.as_str())).collect();
         if let Some(id) = refs::match_row(desc, &rows) {
@@ -304,9 +295,6 @@ impl Hands {
         }
         if let Some(id) = self.choose(desc) {
             return Ok(Place::Row(id));
-        }
-        if let Some(p) = self.on_taskbar(desc) {
-            return Ok(p);
         }
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
         let img = s
@@ -362,59 +350,6 @@ impl Hands {
                 }
             }
         }
-    }
-
-    /// A button of the taskbar ("icon Claude ở taskbar"): the window's table
-    /// does not hold it. Matched by words or sound; a choice by the fast
-    /// model only when the user spoke of the taskbar.
-    fn on_taskbar(&mut self, desc: &str) -> Option<Place> {
-        let s = self.s.as_ref()?;
-        let bar = focus::taskbar()?;
-        if self.tray.is_none() {
-            self.tray = uia::Uia::new().ok();
-        }
-        let els = self.tray.as_mut()?.table(bar, &s.desk).ok()?;
-        let rows: Vec<(u32, &str, &str)> = els.iter().map(|e| (e.id, e.role, e.name.as_str())).collect();
-        // "icon Claude trên taskbar" -> "Claude".
-        let core: String = desc
-            .split_whitespace()
-            .filter(|w| {
-                ![
-                    "icon", "biểu", "tượng", "taskbar", "task", "bar", "thanh", "tác", "vụ", "trên", "dưới", "ở",
-                    "cái", "app", "ứng", "dụng",
-                ]
-                .contains(&w.to_lowercase().as_str())
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut id = refs::match_row(&core, &rows);
-        if id.is_none() && mentions_taskbar(desc) {
-            let mut user = String::from("Buttons of the Windows taskbar:\n");
-            for (i, e) in els.iter().enumerate().take(CHOOSE_MAX) {
-                user.push_str(&format!(
-                    "{}. {} \"{}\"\n",
-                    i + 1,
-                    e.role,
-                    e.name.chars().take(60).collect::<String>()
-                ));
-            }
-            user.push_str(&format!("Which one does the user mean by: \"{desc}\"?"));
-            let v = ask_json(&self.brain, CHOOSE_SYSTEM, user, None).ok()?;
-            let pick = v.get("pick").and_then(Value::as_u64)? as usize;
-            if pick > 0
-                && pick <= els.len().min(CHOOSE_MAX)
-                && v.get("sure").and_then(Value::as_f64).unwrap_or(0.0) >= 0.5
-            {
-                id = Some(els[pick - 1].id);
-            }
-        }
-        let e = els.iter().find(|e| Some(e.id) == id)?;
-        let (cx, cy) = (
-            e.rect.x as f64 + e.rect.w as f64 / 2.0,
-            e.rect.y as f64 + e.rect.h as f64 / 2.0,
-        );
-        let (x, y) = s.frame.to_image(cx, cy);
-        (x < s.frame.width && y < s.frame.height && s.frame.region.contains(cx, cy)).then_some(Place::Point(x, y))
     }
 
     /// Ask the fast model which control of the table the words mean.
@@ -665,7 +600,6 @@ fn hands(rx: Receiver<Job>, tx: Sender<FromHands>, brain: Arc<Gemini>, barge: Ar
         next_t: 0,
         last_note: String::new(),
         bar: 0,
-        tray: None,
     };
     let _ = h.aim(target);
     loop {
@@ -1640,21 +1574,6 @@ pub fn main(args: &Args) -> ExitCode {
             }
         }
     }
-}
-
-/// The user speaks of the taskbar or an app's icon there.
-fn mentions_taskbar(desc: &str) -> bool {
-    let low = desc.to_lowercase();
-    [
-        "taskbar",
-        "task bar",
-        "thanh tác vụ",
-        "dưới thanh",
-        "icon",
-        "biểu tượng",
-    ]
-    .iter()
-    .any(|w| low.contains(w))
 }
 
 /// Writes one event to memory; returns its id.
