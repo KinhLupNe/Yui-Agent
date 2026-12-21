@@ -31,7 +31,7 @@ label X Y "text"  |  card X Y "text"      short label / a card with a tip
 circle X Y R  |  line X1 Y1 X2 Y2         basic shapes
 erase @id  |  clear                       remove one shape / all
 wait "what to do"                        guide: wait for the user to do the shown step
-Shapes take an optional colour last: accent red green blue yellow white #RRGGBB. Units are screen image pixels.
+Numbers are separated by spaces: step 1 727 95 "File", not 727,95. Shapes take an optional colour last: accent red green blue yellow white #RRGGBB. Units are screen image pixels.
 
 TARGETS
 #N is a row of the element table: always prefer it. X,Y are pixels of the screen image (size given below): read them off the screenshot when no row fits, for example in apps without accessibility (games, canvases, some Electron apps). Yui pulls an X,Y click onto the control under it when there is one. +dx,-dy moves from the pointer, in physical pixels.

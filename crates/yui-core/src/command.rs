@@ -401,11 +401,18 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             Command::Point { target, label }
         }
         v if draw::VERBS.contains(&v) => {
+            // "727,95" is read as two numbers, the way models often write
+            // a point.
             let args: Vec<draw::Arg> = args
                 .iter()
-                .map(|t| match t {
-                    Tok::Word(w) => draw::Arg::Word(w.clone()),
-                    Tok::Str(s) => draw::Arg::Str(s.clone()),
+                .flat_map(|t| match t {
+                    Tok::Word(w) => match w.split_once(',') {
+                        Some((x, y)) if x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok() => {
+                            vec![draw::Arg::Word(x.into()), draw::Arg::Word(y.into())]
+                        }
+                        _ => vec![draw::Arg::Word(w.clone())],
+                    },
+                    Tok::Str(s) => vec![draw::Arg::Str(s.clone())],
                 })
                 .collect();
             return draw::parse(v, &args).map(Command::Draw);
@@ -750,6 +757,7 @@ mod tests {
         );
         assert!(matches!(ok("press Ctrl+L"), Command::Press { .. }));
         assert_eq!(ok("wait 500"), Command::Wait { ms: 500 });
+        assert_eq!(ok("step 1 727,95 \"File\""), ok("step 1 727 95 \"File\""));
         assert_eq!(
             ok("wait \"Bấm File\""),
             Command::WaitUser {

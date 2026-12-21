@@ -255,6 +255,8 @@ fn main() {
 
     tauri::Builder::default()
         .manage(Bar::default())
+        // A second start (the shortcut clicked again) opens this bar.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_bar(app)))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

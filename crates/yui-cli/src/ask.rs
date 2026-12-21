@@ -45,6 +45,9 @@ fn remember(req: &str) {
     }
 }
 
+/// Slots tried in one turn when every slot is marked busy.
+const ALL_BUSY_TRIES: usize = 3;
+
 /// How long a guide step waits for the user to do it.
 const GUIDE_WAIT_SECS: u64 = 90;
 
@@ -100,8 +103,10 @@ fn free_first(slots: Vec<String>, marks: &[(u64, String)]) -> Vec<String> {
     if !free.is_empty() {
         return free;
     }
+    // All busy: a few tries at the ones free soonest, not every slot.
     let mut all = slots;
     all.sort_by_key(until);
+    all.truncate(ALL_BUSY_TRIES);
     all
 }
 
@@ -303,6 +308,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         let mut guard = StreamGuard::new();
         let mut end: Option<TurnEnd> = None;
         let mut ran = 0usize;
+        // Only shapes this turn (a guide step that forgot its wait).
+        let mut shown_only = true;
         let mut on_item = |item: Item, s: &mut Session, history: &mut Vec<prompt::Step>| -> bool {
             if end.is_some() {
                 return false;
@@ -398,6 +405,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 command,
             };
             ran += 1;
+            shown_only &= line.command.is_overlay();
             match s.step(&line) {
                 Step::Ok(r) => {
                     print_report(&line, &r);
@@ -515,6 +523,22 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                     end = Some(TurnEnd::Failed);
                 }
             }
+        }
+        // A turn that only drew shapes is a guide step: wait for the user
+        // instead of asking the model again at once.
+        if end.is_none() && ran > 0 && shown_only {
+            println!("👉 Làm theo hình Yui vừa chỉ (Yui chờ bạn, Esc để tắt)");
+            end = Some(
+                if s.wait_user("Làm theo hình Yui vừa chỉ", Duration::from_secs(GUIDE_WAIT_SECS)) {
+                    history.push(prompt::Step {
+                        line: "(chờ người dùng)".into(),
+                        result: "người dùng đã làm bước này; hình cũ đã xoá, màn hình mới ở dưới".into(),
+                    });
+                    TurnEnd::More
+                } else {
+                    TurnEnd::Done("Đã tắt hướng dẫn.".into())
+                },
+            );
         }
         let end = end.unwrap_or(if ran == 0 { TurnEnd::Empty } else { TurnEnd::More });
         match end {
