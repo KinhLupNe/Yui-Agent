@@ -210,6 +210,8 @@ listen("voice-start", () => {
   if (mode === "live") {
     clearTimeout(fadeTimer);
     bar.classList.remove("fading");
+    // A new sentence: the last one heard leaves the box (typed text stays).
+    if (voiceOwned) input.value = "";
     liveQuiet();
     return;
   }

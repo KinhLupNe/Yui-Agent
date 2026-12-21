@@ -812,6 +812,26 @@ pub fn main(args: &Args) -> ExitCode {
             .ok();
     }
     let (ttx, trx) = mpsc::channel::<String>();
+    // Frames are shrunk and encoded off the main loop: a JPEG takes tens of
+    // milliseconds, and the loop must keep up with the microphone.
+    let (etx, erx) = mpsc::channel::<Arc<Rgb>>();
+    let (jpeg_tx, jpeg_rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("yui-frames".into())
+        .spawn(move || {
+            while let Ok(mut f) = erx.recv() {
+                // Only the newest frame matters.
+                while let Ok(n) = erx.try_recv() {
+                    f = n;
+                }
+                if let Some(j) = frame_jpeg(&f)
+                    && jpeg_tx.send(j).is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .ok();
 
     out.line('M', "live");
     if !bar {
@@ -841,6 +861,13 @@ pub fn main(args: &Args) -> ExitCode {
     let mut heard = Transcript::default();
     let mut request: Option<i64> = None;
     let mut heard_stop = false;
+    // Words are taken only between the user starting to speak and their
+    // sentence being handed on: a transcription that comes later belongs to
+    // a sentence already shown and must not land in the next one.
+    let mut heard_open = false;
+    // What this session already heard: some sessions repeat every earlier
+    // sentence at the head of each new transcription.
+    let mut prior_user = String::new();
     // The newest window and table, for the model: sent with the next tool
     // result or when the user starts speaking (never in the middle of the
     // model's answer: a client turn would cut it off).
@@ -946,6 +973,7 @@ pub fn main(args: &Args) -> ExitCode {
                         old.live.close();
                     }
                     conn = Some(Conn { live: l });
+                    prior_user.clear();
                     fails = 0;
                     ever_ready = true;
                     if !resumed {
@@ -1054,11 +1082,17 @@ pub fn main(args: &Args) -> ExitCode {
                 if (changed || keepalive) && !held && (hearing || working) {
                     last_frame_seq = k.seq;
                     last_frame = Instant::now();
-                    if let Some(j) = frame_jpeg(&k.frame)
-                        && let Err(e) = c.live.send(realtime::video(&j))
-                    {
-                        broke = Some(e);
-                    }
+                    let _ = etx.send(Arc::clone(&k.frame));
+                }
+            }
+            while broke.is_none()
+                && let Ok(j) = jpeg_rx.try_recv()
+            {
+                if state::confirm() == state::Confirm::Waiting {
+                    continue;
+                }
+                if let Err(e) = c.live.send(realtime::video(&j)) {
+                    broke = Some(e);
                 }
             }
             if let Some(e) = broke {
@@ -1068,63 +1102,74 @@ pub fn main(args: &Args) -> ExitCode {
         }
 
         // ---- the microphone
-        match arx.recv_timeout(Duration::from_millis(12)) {
-            Ok(chunk) => {
-                vout.clear();
-                vad.push(&chunk, &mut vout);
-                if hearing && last_level.elapsed() >= Duration::from_millis(33) {
-                    last_level = Instant::now();
-                    out.level(vad.bands(), vad.speaking());
-                }
-                if hearing {
-                    for o in vout.drain(..) {
-                        match o {
-                            VadOut::Start(pre) => {
-                                speaking = true;
-                                // Waiting out the idle pace: the frame goes now.
-                                last_frame = Instant::now() - FRAME_IDLE;
+        // Everything the microphone gave since the last turn of the loop: one
+        // chunk per turn let a backlog grow while the loop sent frames or
+        // waited on the socket, and the wave and the words came late.
+        let mut chunks = Vec::new();
+        let mut mic_gone = false;
+        match arx.recv_timeout(Duration::from_millis(10)) {
+            Ok(c) => chunks.push(c),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => mic_gone = true,
+        }
+        while let Ok(c) = arx.try_recv() {
+            chunks.push(c);
+        }
+        for chunk in chunks {
+            vout.clear();
+            vad.push(&chunk, &mut vout);
+            if hearing {
+                for o in vout.drain(..) {
+                    match o {
+                        VadOut::Start(pre) => {
+                            speaking = true;
+                            // Waiting out the idle pace: the frame goes now.
+                            last_frame = Instant::now() - FRAME_IDLE;
+                            last_speech = Instant::now();
+                            since = Instant::now();
+                            // Barge-in: the tool stops before its next line.
+                            if busy.is_some() {
+                                barge.store(true, Ordering::SeqCst);
+                            }
+                            if !heard.is_empty() {
+                                finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
+                            }
+                            heard_open = true;
+                            out.line('S', "");
+                            start_pending = true;
+                            end_pending = false;
+                            outbuf.clear();
+                            outbuf.extend_from_slice(&pre);
+                        }
+                        VadOut::Audio(a) => {
+                            if speaking {
                                 last_speech = Instant::now();
-                                since = Instant::now();
-                                // Barge-in: the tool stops before its next line.
-                                if busy.is_some() {
-                                    barge.store(true, Ordering::SeqCst);
-                                }
-                                if !heard.is_empty() {
-                                    finish_heard(&mut heard, &out, &mut request, &remember);
-                                }
-                                out.line('S', "");
-                                start_pending = true;
-                                end_pending = false;
-                                outbuf.clear();
-                                outbuf.extend_from_slice(&pre);
+                                outbuf.extend_from_slice(&a);
                             }
-                            VadOut::Audio(a) => {
-                                if speaking {
-                                    last_speech = Instant::now();
-                                    outbuf.extend_from_slice(&a);
-                                }
-                            }
-                            VadOut::End { .. } => {
-                                if speaking {
-                                    speaking = false;
-                                    end_pending = true;
-                                }
+                        }
+                        VadOut::End { .. } => {
+                            if speaking {
+                                speaking = false;
+                                end_pending = true;
                             }
                         }
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                if file_test {
-                    if let Some(c) = conn.take() {
-                        c.live.close();
-                    }
-                    return ExitCode::SUCCESS;
+        }
+        if hearing && last_level.elapsed() >= Duration::from_millis(33) {
+            last_level = Instant::now();
+            out.level(vad.bands(), vad.speaking());
+        }
+        if mic_gone {
+            if file_test {
+                if let Some(c) = conn.take() {
+                    c.live.close();
                 }
-                out.line('E', "micro đã tắt");
-                return ExitCode::from(1);
+                return ExitCode::SUCCESS;
             }
+            out.line('E', "micro đã tắt");
+            return ExitCode::from(1);
         }
 
         // ---- the hands report
@@ -1234,10 +1279,17 @@ pub fn main(args: &Args) -> ExitCode {
             match e {
                 AgentEvent::Ready => {}
                 AgentEvent::Heard { text, final_ } => {
+                    if !heard_open {
+                        continue;
+                    }
+                    let text = voice::strip_said(&prior_user, &text);
+                    if text.trim().is_empty() {
+                        continue;
+                    }
                     if final_ {
-                        heard.commit(&text);
+                        heard.commit(text);
                     } else {
-                        heard.interim(&text);
+                        heard.interim(text);
                     }
                     let now = heard.text();
                     out.line('I', &now);
@@ -1252,7 +1304,8 @@ pub fn main(args: &Args) -> ExitCode {
                 AgentEvent::Said(t) => {
                     // Yui answers: the user's sentence is complete.
                     if !heard.is_empty() && !speaking {
-                        finish_heard(&mut heard, &out, &mut request, &remember);
+                        finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
+                        heard_open = false;
                     }
                     said.push_str(&t);
                     out.line('Y', said.trim());
@@ -1266,7 +1319,8 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 AgentEvent::TurnDone | AgentEvent::Interrupted => {
                     if !heard.is_empty() && !speaking {
-                        finish_heard(&mut heard, &out, &mut request, &remember);
+                        finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
+                        heard_open = false;
                     }
                     let s = said.trim().to_string();
                     if !s.is_empty() {
@@ -1278,7 +1332,8 @@ pub fn main(args: &Args) -> ExitCode {
                 AgentEvent::Call(call) => {
                     since = Instant::now();
                     if !heard.is_empty() && !speaking {
-                        finish_heard(&mut heard, &out, &mut request, &remember);
+                        finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
+                        heard_open = false;
                     }
                     let Some(c) = conn.as_mut() else { break };
                     let reply = |c: &mut Conn, r: Value, when| {
@@ -1393,12 +1448,16 @@ pub fn main(args: &Args) -> ExitCode {
 type Remember<'a> = dyn Fn(Kind, Option<i64>, &str, Option<&[u8]>) -> Option<i64> + 'a;
 
 /// The user's sentence is complete: show it and remember it.
-fn finish_heard(heard: &mut Transcript, out: &Out, request: &mut Option<i64>, remember: &Remember) {
+fn finish_heard(heard: &mut Transcript, out: &Out, request: &mut Option<i64>, remember: &Remember, prior: &mut String) {
     let t = heard.finish();
     heard.clear();
     if t.is_empty() {
         return;
     }
+    if !prior.is_empty() {
+        prior.push(' ');
+    }
+    prior.push_str(&t);
     out.line('U', &t);
     *request = remember(Kind::User, None, &t, None).or(*request);
 }
