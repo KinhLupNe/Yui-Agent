@@ -164,3 +164,14 @@ pub fn set_pill(text: Option<String>, kind: PillKind) {
     p.kind = kind;
     p.version += 1;
 }
+
+/// Drawings stay up for the user after a run (Guide mode); Esc ends it.
+static SHOWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_showing(on: bool) {
+    SHOWING.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn showing() -> bool {
+    SHOWING.load(std::sync::atomic::Ordering::SeqCst)
+}

@@ -12,11 +12,13 @@ use windows::Win32::Foundation::TRUE;
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::core::BOOL;
 
+use crate::capture::Eyes;
 use crate::clipboard;
 use crate::desktop;
 use crate::focus::{self, Win};
 use crate::hook;
 use crate::input;
+use crate::layer1;
 use crate::mover::{self, FlyError};
 use crate::overlay;
 use crate::shell;
@@ -24,9 +26,10 @@ use crate::state::{self, Control, Halt, PillKind};
 use crate::uia::{self, Uia};
 use yui_core::command::{Button, Command, Line, Target};
 use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE};
+use yui_core::draw::Shape;
 use yui_core::gate::{self, Risk};
 use yui_core::log::{Event, Log, Space, Stage};
-use yui_core::motion::Speed;
+use yui_core::motion::{Flight, Speed};
 use yui_core::table::{self, Element};
 use yui_core::typing::{self, Method};
 use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
@@ -158,6 +161,14 @@ pub struct Session {
     ime: bool,
     /// Approval to ask before the next action with an effect.
     pending_confirm: Option<String>,
+    /// Screen frames of the target's monitor (None if capture failed).
+    eyes: Option<Eyes>,
+    /// Why there are no eyes.
+    pub eyes_error: Option<String>,
+    /// When the last action with an effect was sent.
+    last_action: Option<Instant>,
+    /// The element an `X,Y` target was pulled onto, for the report.
+    snapped: Option<u32>,
 }
 
 /// How one line ended.
@@ -210,7 +221,82 @@ impl Session {
             effect: false,
             ime: focus::vietnamese_ime_running(),
             pending_confirm: None,
+            eyes: None,
+            eyes_error: None,
+            last_action: None,
+            snapped: None,
         })
+        .map(|mut s| {
+            s.watch();
+            s
+        })
+    }
+
+    /// Start (or move) the eyes to the frame's monitor and tell layer 1
+    /// where things are.
+    fn watch(&mut self) {
+        if self.eyes.as_ref().is_none_or(|e| e.frame != self.frame) {
+            self.eyes = None;
+            match Eyes::start(self.frame) {
+                Ok(e) => {
+                    self.eyes_error = None;
+                    self.eyes = Some(e);
+                }
+                Err(e) => self.eyes_error = Some(e),
+            }
+        }
+        let scale = self
+            .desk
+            .nearest(self.frame.region.center().0, self.frame.region.center().1)
+            .map_or(1.0, |m| m.scale);
+        layer1::set_view(layer1::View {
+            frame: self.frame,
+            scale,
+            elements: self.table.iter().map(|e| (e.id, e.rect)).collect(),
+        });
+    }
+
+    /// The newest screen frame as JPEG (waits up to `wait` for the first).
+    pub fn screenshot(&self, wait: Duration) -> Option<Vec<u8>> {
+        self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)
+    }
+
+    /// Wait until the screen shows a change made after the last action
+    /// (design 3.4), at most `timeout`. True if it changed, or if there is
+    /// nothing to wait for.
+    pub fn wait_screen_after_action(&self, timeout: Duration) -> bool {
+        match (&self.eyes, self.last_action) {
+            (Some(e), Some(t)) => e.changed_after(t, timeout),
+            _ => true,
+        }
+    }
+
+    /// The shapes on screen, for the model.
+    pub fn shapes(&self) -> Vec<String> {
+        layer1::describe()
+    }
+
+    /// After a run that drew something: keep the drawings up for the user
+    /// until Esc, a click elsewhere in time, or `max`, then fade them out.
+    pub fn linger(&mut self, max: Duration) {
+        if !layer1::busy() {
+            return;
+        }
+        let t0 = Instant::now();
+        // The user is free to use the mouse now.
+        if state::control() == Control::Driving {
+            state::set_control(Control::Idle);
+        }
+        overlay::show(true);
+        state::set_pill(Some("Yui đang chỉ cho bạn · Esc để tắt hình".into()), PillKind::Info);
+        state::set_showing(true);
+        while t0.elapsed() < max && state::showing() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        state::set_showing(false);
+        state::set_pill(None, PillKind::Info);
+        layer1::clear();
+        std::thread::sleep(Duration::from_millis(yui_core::draw::FADE_OUT_MS as u64 + 60));
     }
 
     /// Log a model call or another note for the run.
@@ -256,11 +342,17 @@ impl Session {
         focus::focus(self.target)?;
         state::set_control(Control::Driving);
         overlay::show(true);
+        if let Some(e) = &self.eyes {
+            e.set_active(true);
+        }
         Ok(())
     }
 
     /// Give the controls back. A pause or stop stays set for the caller.
     pub fn end(&mut self) {
+        if let Some(e) = &self.eyes {
+            e.set_active(false);
+        }
         overlay::show(false);
         state::set_pill(None, PillKind::Info);
         if state::control() == Control::Driving {
@@ -282,6 +374,7 @@ impl Session {
         };
         self.target = target;
         self.table = self.uia.table(target, &self.desk)?;
+        self.watch();
         Ok(())
     }
 
@@ -490,7 +583,16 @@ impl Session {
                 let e = self.element(n)?;
                 (e.rect.center(), Some(e))
             }
-            Target::Image { x, y } => (self.frame.to_physical(x, y)?, None),
+            Target::Image { x, y } => {
+                // Locate by image, then pull onto the control under the
+                // point (design 4.1 step D).
+                let p = self.frame.to_physical(x, y)?;
+                let scale = self.desk.scale_at(p.0, p.1);
+                match table::snap(&self.table, p.0, p.1, table::snap_limit(scale)) {
+                    Some(e) => (e.rect.center(), Some(e.clone())),
+                    None => (p, None),
+                }
+            }
             Target::Relative { dx, dy } => {
                 let (cx, cy) = desktop::cursor();
                 ((cx as f64 + dx as f64, cy as f64 + dy as f64), None)
@@ -524,6 +626,9 @@ impl Session {
     fn fly_to(&mut self, t: Target, speed: Speed) -> Result<((i32, i32), Option<Element>), Fail> {
         halt_check()?;
         let (to, e) = self.resolve(t)?;
+        if matches!(t, Target::Image { .. }) {
+            self.snapped = e.as_ref().map(|e| e.id);
+        }
         let job = mover::launch(&self.desk, to, speed);
         self.emit(
             Stage::FlightStart,
@@ -724,6 +829,25 @@ impl Session {
             Command::Confirm { what } => {
                 self.approval(what)?;
             }
+            Command::Point { target, label } => {
+                note = Some(self.point(*target, label.clone())?);
+            }
+            Command::Draw(shape) => {
+                let id = layer1::add(shape.clone())?;
+                note = Some(format!("@{id}"));
+            }
+            Command::Erase { id } => layer1::erase(*id)?,
+            Command::Clear => layer1::clear(),
+        }
+        if self.effect {
+            self.last_action = Some(Instant::now());
+        }
+        if let Some(n) = self.snapped.take() {
+            let s = format!("hút về #{n}");
+            note = Some(match note {
+                Some(o) => format!("{o}; {s}"),
+                None => s,
+            });
         }
         self.emit(Stage::Acted, None, None, note.clone());
         let verdict = match verifier {
@@ -753,6 +877,55 @@ impl Session {
             }
         }
         Ok(Report { verdict, note })
+    }
+
+    /// Guide mode (design 7.1): Yui's pointer flies to the spot while the
+    /// real mouse stays put, then a ring (and label) marks it.
+    fn point(&mut self, t: Target, label: Option<String>) -> Result<String, Fail> {
+        halt_check()?;
+        let (to, e) = self.resolve(t)?;
+        let from = {
+            let p = state::pointer();
+            p.pos
+        };
+        let target = (to.0 as f64, to.1 as f64);
+        let scale = self.desk.scale_at(target.0, target.1);
+        let flight = Flight::new(from, target, scale, self.opts.speed);
+        state::pointer().flight = Some((flight, Instant::now()));
+        let r = sleep_checked(flight.duration_ms.ceil() as u64);
+        {
+            let mut p = state::pointer();
+            p.flight = None;
+            p.pos = target;
+        }
+        r?;
+        overlay::clicked();
+        let (ix, iy) = self.frame.to_image(target.0, target.1);
+        let ring = match &e {
+            Some(e) => Shape::Box {
+                at: yui_core::draw::Anchor::Element(e.id),
+                label: label.clone(),
+                color: None,
+            },
+            None => Shape::Circle {
+                x: ix as i32,
+                y: iy as i32,
+                r: 18,
+                color: None,
+            },
+        };
+        let id = layer1::add(ring)?;
+        if e.is_none()
+            && let Some(l) = label
+        {
+            layer1::add(Shape::Label {
+                x: ix as i32 + 24,
+                y: iy as i32 - 12,
+                text: l,
+                color: None,
+            })?;
+        }
+        Ok(format!("chỉ vào {ix},{iy} (@{id})"))
     }
 
     /// Type one line of text at the caret (design 6.2).

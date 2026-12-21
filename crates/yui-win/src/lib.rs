@@ -4,6 +4,8 @@
 //! run on Linux.
 
 #[cfg(windows)]
+pub mod capture;
+#[cfg(windows)]
 pub mod clipboard;
 #[cfg(windows)]
 pub mod desktop;
@@ -15,6 +17,8 @@ pub mod focus;
 pub mod hook;
 #[cfg(windows)]
 pub mod input;
+#[cfg(windows)]
+pub mod layer1;
 #[cfg(windows)]
 pub mod mover;
 #[cfg(windows)]

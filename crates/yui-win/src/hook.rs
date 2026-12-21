@@ -55,6 +55,10 @@ fn user_touched() {
 }
 
 fn escape() {
+    if state::showing() {
+        state::set_showing(false);
+        return;
+    }
     let c = state::control();
     if c == Control::Idle || c == Control::Stopped {
         return;

@@ -14,7 +14,7 @@ use std::process::ExitCode;
 mod ask;
 
 const HELP: &str = "\
-yui: bàn tay của Yui (giai đoạn 1)
+yui: tay, não và mắt của Yui (giai đoạn 3)
 
 Cách dùng:
   yui ask \"<yêu cầu>\"  nói yêu cầu bằng lời, ví dụ: yui ask \"mở Notepad rồi gõ lời chào\"
@@ -23,6 +23,7 @@ Cách dùng:
   yui table            in bảng #N của cửa sổ đích
   yui check <file>     chỉ kiểm tra cú pháp file lệnh (chạy được trên mọi hệ điều hành)
   yui pos              in vị trí chuột hiện tại
+  yui shot [file.jpg]  chụp màn hình có cửa sổ đích như ảnh gửi cho model (mặc định yui-shot.jpg)
 
 Tùy chọn:
   --target <tên>       cửa sổ đích: một phần tiêu đề hoặc tên exe (notepad, chrome.exe)
@@ -42,6 +43,9 @@ Lệnh trong file:
   drag <đích> <đích>             scroll [<đích>] -3
   type [#N] \"một dòng chữ\"       press Ctrl+L          wait 500
   open \"Chrome\"   say \"...\"   confirm \"...\"   done \"...\"
+  point #N|X,Y [\"nhãn\"]   (chỉ chỗ, chuột thật đứng yên)
+  box #N|X Y W H [\"nhãn\"]  circle X Y R   line X1 Y1 X2 Y2   arrow X1 Y1 X2 Y2 [\"nhãn\"]
+  step K X Y [\"nhãn\"]   label X Y \"chữ\"   card X Y \"chữ\"   pen X Y DX DY ...   erase @id   clear
   Dòng trống và dòng bắt đầu bằng // được bỏ qua.
 
 Trong lúc Yui chạy: chạm chuột hoặc phím là tạm dừng, Esc 2 lần là dừng hẳn.
@@ -150,7 +154,7 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
-        "run" | "do" | "table" | "pos" | "ask" => platform::main(&args),
+        "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),
         other => {
             eprintln!("không biết lệnh \"{other}\"\n\n{HELP}");
             ExitCode::from(3)
@@ -258,6 +262,7 @@ pub(crate) mod platform {
         }
         match args.cmd.as_str() {
             "pos" => pos(),
+            "shot" => shot(args),
             "ask" => crate::ask::ask(args),
             "table" => table(args),
             "do" => {
@@ -292,6 +297,48 @@ pub(crate) mod platform {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// Save what the model would see: the target's monitor, shrunk, JPEG.
+    fn shot(args: &Args) -> ExitCode {
+        let target = match pick_target(args) {
+            Ok(t) => t,
+            Err(e) => return fail(e, 1),
+        };
+        let opts = match options(args) {
+            Ok(o) => o,
+            Err(e) => return fail(e, 3),
+        };
+        let s = match Session::new(target, opts, Log::off()) {
+            Ok(s) => s,
+            Err(e) => return fail(e, 1),
+        };
+        let t0 = std::time::Instant::now();
+        let Some(jpeg) = s.screenshot(Duration::from_secs(2)) else {
+            return fail(
+                format!(
+                    "không chụp được màn hình: {}",
+                    s.eyes_error.as_deref().unwrap_or("chưa có khung hình nào")
+                ),
+                1,
+            );
+        };
+        let path = args.arg.clone().unwrap_or_else(|| "yui-shot.jpg".into());
+        if let Err(e) = std::fs::write(&path, &jpeg) {
+            return fail(format!("không ghi được {path}: {e}"), 1);
+        }
+        println!(
+            "Đã lưu {path}: {}x{} px, {} KB, {:.0} ms (màn hình {},{} {}x{})",
+            s.frame.width,
+            s.frame.height,
+            jpeg.len() / 1024,
+            t0.elapsed().as_secs_f64() * 1000.0,
+            s.frame.region.x,
+            s.frame.region.y,
+            s.frame.region.w,
+            s.frame.region.h
+        );
+        ExitCode::SUCCESS
     }
 
     fn pos() -> ExitCode {
@@ -417,6 +464,11 @@ pub(crate) mod platform {
             match s.run(lines, from, &mut print_report) {
                 Outcome::Done => {
                     println!("Xong.");
+                    if !s.shapes().is_empty() {
+                        println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+                        s.linger(Duration::from_secs(30));
+                        s.end();
+                    }
                     return ExitCode::SUCCESS;
                 }
                 Outcome::Failed { index, error } => {

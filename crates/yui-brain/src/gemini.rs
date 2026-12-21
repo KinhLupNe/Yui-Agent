@@ -36,6 +36,26 @@ pub struct Request {
     /// Ask for a JSON response.
     pub json: bool,
     pub max_tokens: u32,
+    /// A screenshot (JPEG) sent with the user's turn.
+    pub image: Option<Vec<u8>>,
+}
+
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }
 
 /// The REST body.
@@ -47,9 +67,13 @@ pub fn body(r: &Request) -> Value {
     if r.json {
         config["responseMimeType"] = json!("application/json");
     }
+    let mut parts = vec![json!({ "text": r.user })];
+    if let Some(img) = &r.image {
+        parts.push(json!({ "inline_data": { "mime_type": "image/jpeg", "data": base64(img) } }));
+    }
     json!({
         "system_instruction": { "parts": [{ "text": r.system }] },
-        "contents": [{ "role": "user", "parts": [{ "text": r.user }] }],
+        "contents": [{ "role": "user", "parts": parts }],
         "generationConfig": config,
     })
 }
@@ -364,6 +388,7 @@ mod tests {
             thinking: Some("low".into()),
             json: true,
             max_tokens: 512,
+            image: None,
         };
         let b = body(&r);
         assert_eq!(b["system_instruction"]["parts"][0]["text"], "sys");
@@ -378,7 +403,27 @@ mod tests {
             ..r
         });
         assert!(plain["generationConfig"].get("thinkingConfig").is_none());
+        assert_eq!(plain["contents"][0]["parts"].as_array().unwrap().len(), 1);
         assert!(plain["generationConfig"].get("responseMimeType").is_none());
+    }
+
+    #[test]
+    fn images_ride_along_as_base64() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(&[0xFF, 0xD8, 0xFF]), "/9j/");
+        let b = body(&Request {
+            system: "s".into(),
+            user: "u".into(),
+            thinking: None,
+            json: false,
+            max_tokens: 10,
+            image: Some(vec![0xFF, 0xD8, 0xFF]),
+        });
+        assert_eq!(b["contents"][0]["parts"][1]["inline_data"]["mime_type"], "image/jpeg");
+        assert_eq!(b["contents"][0]["parts"][1]["inline_data"]["data"], "/9j/");
     }
 
     #[test]

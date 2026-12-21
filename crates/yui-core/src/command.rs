@@ -9,6 +9,8 @@
 //! type  [#N] "one line of text"
 //! press Ctrl+L
 //! wait  500                     (milliseconds)
+//! point #N | X,Y ["nhãn"]       (Guide: Yui's pointer shows the spot, the mouse stays)
+//! box, circle, line, arrow, step, label, card, pen, erase @id, clear   (drawing, see draw.rs)
 //! ```
 //!
 //! Three kinds of target: `#N` is an element of the `#N` table (UI
@@ -18,6 +20,7 @@
 //! Blank lines and lines starting with `//` are skipped. A script is checked
 //! whole before anything runs: one bad line and nothing runs.
 
+use crate::draw::{self, Shape};
 use crate::keys::{self, Chord};
 use std::fmt;
 
@@ -98,6 +101,19 @@ pub enum Command {
     Confirm {
         what: String,
     },
+    /// Guide mode: Yui's pointer flies to the spot, the real mouse stays.
+    Point {
+        target: Target,
+        label: Option<String>,
+    },
+    /// Draw an annotation on layer 1.
+    Draw(Shape),
+    /// Remove drawn shape `@id`.
+    Erase {
+        id: u32,
+    },
+    /// Remove every drawn shape.
+    Clear,
 }
 
 impl Command {
@@ -117,6 +133,10 @@ impl Command {
             Command::Say { .. } => "say",
             Command::Done { .. } => "done",
             Command::Confirm { .. } => "confirm",
+            Command::Point { .. } => "point",
+            Command::Draw(s) => s.verb(),
+            Command::Erase { .. } => "erase",
+            Command::Clear => "clear",
         }
     }
 
@@ -130,6 +150,18 @@ impl Command {
                 | Command::Say { .. }
                 | Command::Done { .. }
                 | Command::Confirm { .. }
+                | Command::Point { .. }
+                | Command::Draw(_)
+                | Command::Erase { .. }
+                | Command::Clear
+        )
+    }
+
+    /// Drawing and pointing: shown to the user, never touches an app.
+    pub fn is_overlay(&self) -> bool {
+        matches!(
+            self,
+            Command::Point { .. } | Command::Draw(_) | Command::Erase { .. } | Command::Clear
         )
     }
 }
@@ -178,6 +210,13 @@ impl fmt::Display for Command {
             Command::Say { text } => write!(f, "say {}", quote(text)),
             Command::Done { summary } => write!(f, "done {}", quote(summary)),
             Command::Confirm { what } => write!(f, "confirm {}", quote(what)),
+            Command::Point { target, label } => match label {
+                Some(l) => write!(f, "point {target} {}", quote(l)),
+                None => write!(f, "point {target}"),
+            },
+            Command::Draw(s) => write!(f, "{s}"),
+            Command::Erase { id } => write!(f, "erase @{id}"),
+            Command::Clear => write!(f, "clear"),
         }
     }
 }
@@ -341,8 +380,38 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             what: a.string("confirm")?,
         },
         "point" => {
-            return Err("lệnh point (định vị bằng ảnh) thuộc giai đoạn 3, chưa chạy".into());
+            let target = a.target("point")?;
+            if matches!(target, Target::Relative { .. }) {
+                return Err("point: chỉ nhận #N hoặc X,Y".into());
+            }
+            let label = match a.peek() {
+                Some(Tok::Str(_)) => Some(a.string("point")?),
+                _ => None,
+            };
+            Command::Point { target, label }
         }
+        v if draw::VERBS.contains(&v) => {
+            let args: Vec<draw::Arg> = args
+                .iter()
+                .map(|t| match t {
+                    Tok::Word(w) => draw::Arg::Word(w.clone()),
+                    Tok::Str(s) => draw::Arg::Str(s.clone()),
+                })
+                .collect();
+            return draw::parse(v, &args).map(Command::Draw);
+        }
+        "erase" => {
+            let Some(w) = a.opt_word() else {
+                return Err("erase: thiếu @id, ví dụ erase @2".into());
+            };
+            let id: u32 = w
+                .strip_prefix('@')
+                .and_then(|n| n.parse().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| format!("erase: \"{w}\" không phải @id"))?;
+            Command::Erase { id }
+        }
+        "clear" => Command::Clear,
         _ => return Err(format!("không biết lệnh \"{verb}\"")),
     };
     if let Some(extra) = a.peek() {
@@ -706,7 +775,20 @@ mod tests {
         assert!(bad("press").contains("thiếu phím"));
         assert!(bad("press Win+L").contains("Win+L"));
         assert!(bad("move #1 #2").contains("thừa"));
-        assert!(bad("point \"nút Gửi\"").contains("giai đoạn 3"));
+        assert!(bad("point \"nút Gửi\"").contains("thiếu đích"));
+        assert_eq!(
+            ok("point #4 \"đây\""),
+            Command::Point {
+                target: Target::Element(4),
+                label: Some("đây".into())
+            }
+        );
+        assert!(bad("point +1,+2").contains("#N hoặc X,Y"));
+        assert!(matches!(ok("box #2 \"Gửi\""), Command::Draw(Shape::Box { .. })));
+        assert_eq!(ok("erase @3"), Command::Erase { id: 3 });
+        assert_eq!(ok("clear"), Command::Clear);
+        assert!(bad("erase 3").contains("@id"));
+        assert!(bad("clear now").contains("thừa"));
         assert!(bad("open").contains("chuỗi"));
         assert!(bad("open \"  \"").contains("thiếu"));
     }
@@ -744,6 +826,12 @@ mod tests {
             "say \"xin chào\"",
             "done \"xong\"",
             "confirm \"gửi\"",
+            "point 10,20 \"đây\"",
+            "point #2",
+            "box #3 \"Gửi\" red",
+            "arrow 1 2 300 400",
+            "erase @4",
+            "clear",
         ] {
             let c = ok(l);
             assert_eq!(ok(&c.to_string()), c, "{l} -> {c}");

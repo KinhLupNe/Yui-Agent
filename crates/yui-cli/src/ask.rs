@@ -198,6 +198,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 thinking: Some("minimal".into()),
                 json: true,
                 max_tokens: 400,
+                image: None,
             };
             let out = brain
                 .generate(&decider_model, &r)
@@ -225,6 +226,9 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             );
         }
         if turn > 1 {
+            // The next turn starts only once the screen shows what the last
+            // action did (design 3.4), or after 1.5 s.
+            s.wait_screen_after_action(Duration::from_millis(1500));
             // Look again: the window in front now (unless it is the terminal).
             let fg = focus::foreground();
             let r = if !fg.is_null() && !focus::is_terminal(fg) && fg != s.target {
@@ -236,6 +240,12 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 note = Some(format!("không đọc được cửa sổ: {e}"));
             }
         }
+        let shot = s.screenshot(Duration::from_millis(400));
+        if turn == 1
+            && let Some(e) = &s.eyes_error
+        {
+            s.log_note(Stage::Model, format!("không chụp được màn hình, chỉ gửi bảng: {e}"));
+        }
         let obs = Observation {
             request: req.to_string(),
             window_title: focus::title(s.target),
@@ -246,6 +256,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             history: history.clone(),
             turn,
             note: note.take(),
+            has_image: shot.is_some(),
+            shapes: s.shapes(),
         };
         let r = Request {
             system: prompt::PLANNER_SYSTEM.into(),
@@ -253,6 +265,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             thinking: Some("low".into()),
             json: false,
             max_tokens: 2048,
+            image: shot,
         };
 
         let mut s_notes: Vec<String> = Vec::new();
@@ -493,6 +506,11 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         }
         turn += 1;
     };
+    // Drawings (Guide mode) stay up until Esc or 30 s.
+    if code == ExitCode::SUCCESS && !s.shapes().is_empty() {
+        println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+        s.linger(Duration::from_secs(30));
+    }
     s.end();
     code
 }
