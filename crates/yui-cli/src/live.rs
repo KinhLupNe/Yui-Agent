@@ -423,7 +423,9 @@ impl Hands {
         let mut rows: Vec<_> = s
             .table
             .iter()
-            .filter(|e| !e.name.trim().is_empty() && e.rect.w > 0 && e.rect.h > 0)
+            .filter(|e| {
+                !e.name.trim().is_empty() && e.rect.w > 0 && e.rect.h > 0 && !refs::CONTAINER_ROLES.contains(&e.role)
+            })
             .collect();
         if rows.is_empty() {
             return None;

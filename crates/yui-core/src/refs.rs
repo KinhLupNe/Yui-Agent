@@ -55,9 +55,30 @@ pub fn refs(line: &str) -> Vec<Ref> {
 }
 
 /// Words that say what kind of control, not which one.
-const KIND_WORDS: [&str; 22] = [
+const KIND_WORDS: [&str; 26] = [
     "nút", "ô", "button", "the", "a", "của", "trên", "menu", "mục", "tab", "link", "liên", "kết", "chữ", "cái", "biểu",
-    "tượng", "icon", "field", "box", "thanh", "trong",
+    "tượng", "icon", "field", "box", "thanh", "trong", "app", "ứng", "dụng", "phần",
+];
+
+/// Roles that hold other controls (a window, its title, a pane). A word
+/// match on one of them is how "app Claude" became the whole window: like
+/// Freefall's resolver, only controls a person would point at are matched.
+pub const CONTAINER_ROLES: [&str; 15] = [
+    "window",
+    "pane",
+    "titlebar",
+    "group",
+    "document",
+    "tabs",
+    "list",
+    "tree",
+    "toolbar",
+    "menubar",
+    "statusbar",
+    "table",
+    "grid",
+    "scrollbar",
+    "separator",
 ];
 
 fn words(s: &str) -> Vec<String> {
@@ -134,6 +155,9 @@ fn pick_row(desc: &str, rows: &[(u32, &str, &str)], same: impl Fn(&str, &str) ->
     let mut best: Option<(u32, f32, usize)> = None;
     let mut tie = false;
     for &(id, role, name) in rows {
+        if CONTAINER_ROLES.contains(&role) {
+            continue;
+        }
         let have = words(name);
         if have.is_empty() {
             continue;
@@ -196,6 +220,9 @@ mod tests {
         assert_eq!(match_row("tab", &[(1, "x", "tap"), (2, "x", "tip")]), None);
         assert!(!sounds_like("chrome", "claude"));
         assert_eq!(skeleton("claude"), "cld");
+        // The window itself is never the match for "app Claude".
+        let win = [(1, "window", "Yui Agent — Claude"), (2, "titlebar", "Claude")];
+        assert_eq!(match_row("app Claude", &win), None);
     }
 
     #[test]
