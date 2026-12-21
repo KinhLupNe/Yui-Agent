@@ -1027,6 +1027,29 @@ impl Scene {
         self.shapes.iter().filter(|p| p.dying_ms.is_none())
     }
 
+    /// Move every shape drawn around `(x, y)` by `(dx, dy)`, keeping its id
+    /// and fade: the thing it marks moved (a taskbar that re-centred).
+    /// How many moved.
+    pub fn shift_at(&mut self, x: f64, y: f64, dx: i32, dy: i32) -> usize {
+        let mut n = 0;
+        for p in self.shapes.iter_mut().filter(|p| p.dying_ms.is_none()) {
+            if matches!(p.shape, Shape::Caption { .. }) {
+                continue;
+            }
+            let Some((x0, y0, x1, y1)) = p.shape.bounds() else {
+                continue;
+            };
+            if x < x0 || x > x1 || y < y0 || y > y1 {
+                continue;
+            }
+            if let Some(m) = p.shape.moved(dx, dy) {
+                p.shape = m;
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Add a shape; its id (`@id`), or `draw_limit`.
     pub fn add(&mut self, shape: Shape, now_ms: f64) -> Result<u32, String> {
         if self
@@ -2221,6 +2244,17 @@ mod phase6 {
             crate::command::Command::Edit(e) => e,
             other => panic!("not an edit: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_ring_follows_what_it_marks() {
+        let mut sc = Scene::new();
+        let a = sc.add(shape("circle 463 1050 45"), 0.0).unwrap();
+        let b = sc.add(shape("circle 100 100 20"), 0.0).unwrap();
+        assert_eq!(sc.shift_at(463.0, 1050.0, -21, 0), 1);
+        let d = sc.describe();
+        assert!(d.contains(&format!("@{a} circle 442 1050 45")), "{d:?}");
+        assert!(d.contains(&format!("@{b} circle 100 100 20")), "{d:?}");
     }
 
     #[test]

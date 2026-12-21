@@ -146,6 +146,17 @@ pub fn edit(e: &draw::Edit) -> Result<String, String> {
     })
 }
 
+/// Move the shapes drawn around `(x, y)` by `(dx, dy)`; how many moved.
+pub fn shift_at(x: f64, y: f64, dx: i32, dy: i32) -> usize {
+    with(|l| {
+        let n = l.scene.shift_at(x, y, dx, dy);
+        if n > 0 {
+            l.version += 1;
+        }
+        n
+    })
+}
+
 pub fn clear() {
     with(|l| {
         l.scene.clear(now_ms());

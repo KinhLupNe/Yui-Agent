@@ -329,6 +329,9 @@ struct Crop {
     fold: u32,
 }
 
+/// How long rings on a taskbar button follow it if the taskbar moves.
+const WATCH_FOR: Duration = Duration::from_secs(5);
+
 /// Grey rows between the pieces of a folded strip (source pixels).
 const FOLD_GAP: u32 = 6;
 /// Pieces overlap this much, so nothing is cut in two (source pixels).
@@ -487,6 +490,10 @@ struct Hands {
     board_view: Option<(f64, f64, f64, f64)>,
     /// The accessibility reader, made the first time the taskbar is asked.
     uia: Option<uia::Uia>,
+    /// A taskbar button found by name, watched for a few seconds: if the
+    /// taskbar re-centres (the tray grows when the microphone opens), the
+    /// rings on it move with it. (request, its screen box, until when)
+    watch: Option<(String, yui_core::coords::Rect, Instant)>,
     /// The last frame sent to the model (the Frame Fence compares with it).
     seen: Arc<Mutex<Option<Arc<Rgb>>>>,
 }
@@ -572,6 +579,7 @@ impl Hands {
             );
             return None;
         };
+        self.watch = Some((desc.to_string(), r, Instant::now() + WATCH_FOR));
         let r = &r;
         let reg = self.s.as_ref()?.frame.region;
         let cx = (r.x + r.w / 2 - reg.x).max(0) as u32;
@@ -586,6 +594,53 @@ impl Hands {
             &format!("\"{name}\" ở {},{} {}x{} (px màn hình)", r.x, r.y, r.w, r.h),
         );
         Some(Place::Point(cx, cy, rad))
+    }
+
+    /// Move the rings on a watched taskbar button when the button moved.
+    fn follow_watch(&mut self) {
+        let Some((desc, old, until)) = self.watch.clone() else {
+            return;
+        };
+        if Instant::now() >= until {
+            self.watch = None;
+            return;
+        }
+        let (Some(bar), Some(tb)) = (focus::shell_window(), focus::taskbar_rect()) else {
+            return;
+        };
+        let Some((Some((_, r)), _)) = self.taskbar_read(bar, tb, &desc) else {
+            return;
+        };
+        if r == old {
+            return;
+        }
+        let Some(reg) = self.s.as_ref().map(|s| s.frame.region) else {
+            return;
+        };
+        let (dx, dy) = (
+            (r.x + r.w / 2) - (old.x + old.w / 2),
+            (r.y + r.h / 2) - (old.y + old.h / 2),
+        );
+        let (ox, oy) = ((old.x + old.w / 2 - reg.x) as f64, (old.y + old.h / 2 - reg.y) as f64);
+        let n = layer1::shift_at(ox, oy, dx, dy);
+        // Ids that point at the old place point at the new one.
+        let (nx, ny) = ((ox as i32 + dx).max(0) as u32, (oy as i32 + dy).max(0) as u32);
+        for p in self.places.values_mut() {
+            let Place::Point(x, y, rad) = *p;
+            if x as f64 == ox && y as f64 == oy {
+                *p = Place::Point(nx, ny, rad);
+            }
+        }
+        trace::note(
+            L::Hands,
+            L::Overlay,
+            "taskbar xê dịch: dời vòng theo nút",
+            &format!(
+                "\"{desc}\" {},{} → {},{}; dời {n} hình {dx},{dy} px",
+                old.x, old.y, r.x, r.y
+            ),
+        );
+        self.watch = Some((desc, r, until));
     }
 
     /// One read of the taskbar's buttons: the one `desc` names, if any,
@@ -1457,13 +1512,20 @@ fn hands(
         bar: 0,
         board_view: None,
         uia: None,
+        watch: None,
         seen,
     };
     let _ = h.aim(target);
     loop {
-        let job = match rx.recv_timeout(Duration::from_secs(1)) {
+        let tick = if h.watch.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(1)
+        };
+        let job = match rx.recv_timeout(tick) {
             Ok(j) => j,
             Err(RecvTimeoutError::Timeout) => {
+                h.follow_watch();
                 h.follow_front();
                 continue;
             }
