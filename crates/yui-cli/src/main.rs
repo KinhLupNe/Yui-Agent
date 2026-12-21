@@ -328,7 +328,7 @@ pub(crate) mod platform {
             return fail(format!("không ghi được {path}: {e}"), 1);
         }
         println!(
-            "Đã lưu {path}: {}x{} px, {} KB, {:.0} ms (màn hình {},{} {}x{})",
+            "Đã lưu {path}: {}x{} px, {} KB, {:.0} ms (màn hình {},{} {}x{}, chụp bằng {})",
             s.frame.width,
             s.frame.height,
             jpeg.len() / 1024,
@@ -336,7 +336,8 @@ pub(crate) mod platform {
             s.frame.region.x,
             s.frame.region.y,
             s.frame.region.w,
-            s.frame.region.h
+            s.frame.region.h,
+            s.eyes_source().unwrap_or_default()
         );
         ExitCode::SUCCESS
     }

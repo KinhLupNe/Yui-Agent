@@ -256,6 +256,14 @@ impl Session {
         });
     }
 
+    /// How frames are taken: "DXGI" or "GDI (why DXGI was refused)".
+    pub fn eyes_source(&self) -> Option<String> {
+        self.eyes.as_ref().map(|e| match &e.via_gdi {
+            None => "DXGI".to_string(),
+            Some(why) => format!("GDI, vì DXGI lỗi: {why}"),
+        })
+    }
+
     /// The newest screen frame as JPEG (waits up to `wait` for the first).
     pub fn screenshot(&self, wait: Duration) -> Option<Vec<u8>> {
         self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)

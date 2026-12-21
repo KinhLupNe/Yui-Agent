@@ -9,6 +9,7 @@
 //! the pointer, the pill and the drawings never appear in what the model
 //! sees. The mouse cursor is not part of Desktop Duplication frames either.
 
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -24,6 +25,10 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::core::Interface;
 
@@ -206,12 +211,127 @@ unsafe fn device_on(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11Devi
     }
 }
 
+/// The fallback when Desktop Duplication is refused (laptops with two GPUs
+/// where Windows lists the screen under the card that does not drive it):
+/// BitBlt of the screen. Windows leaves out windows marked
+/// WDA_EXCLUDEFROMCAPTURE here too. No change notification, so it is polled.
+pub struct GdiGrab {
+    screen: HDC,
+    mem: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    pub monitor: Rect,
+}
+
+// SAFETY: the GDI handles are used only by the capture thread that owns it.
+unsafe impl Send for GdiGrab {}
+
+impl GdiGrab {
+    pub fn new(monitor: Rect) -> Result<GdiGrab, String> {
+        // SAFETY: standard GDI objects, released in Drop.
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err("chụp màn hình: GetDC lỗi".into());
+            }
+            let mem = CreateCompatibleDC(Some(screen));
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: monitor.w,
+                    biHeight: -monitor.h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = match CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = DeleteDC(mem);
+                    ReleaseDC(None, screen);
+                    return Err(err("CreateDIBSection", e));
+                }
+            };
+            let old = SelectObject(mem, bmp.into());
+            Ok(GdiGrab {
+                screen,
+                mem,
+                bmp,
+                old,
+                bits: bits as *mut u8,
+                monitor,
+            })
+        }
+    }
+
+    pub fn grab<R>(&mut self, f: impl FnOnce(&Bgra) -> R) -> Result<R, String> {
+        let (w, h) = (self.monitor.w, self.monitor.h);
+        // SAFETY: copying the screen into our own DIB, then reading it.
+        unsafe {
+            BitBlt(
+                self.mem,
+                0,
+                0,
+                w,
+                h,
+                Some(self.screen),
+                self.monitor.x,
+                self.monitor.y,
+                SRCCOPY,
+            )
+            .map_err(|e| err("BitBlt", e))?;
+            let _ = GdiFlush();
+            let stride = w as usize * 4;
+            let data = std::slice::from_raw_parts(self.bits, stride * h as usize);
+            Ok(f(&Bgra {
+                data,
+                width: w as usize,
+                height: h as usize,
+                stride,
+            }))
+        }
+    }
+}
+
+impl Drop for GdiGrab {
+    fn drop(&mut self) {
+        // SAFETY: releasing what `new` created.
+        unsafe {
+            SelectObject(self.mem, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.mem);
+            ReleaseDC(None, self.screen);
+        }
+    }
+}
+
+enum Source {
+    Dxgi(Duplicator),
+    Gdi(GdiGrab),
+}
+
+impl Source {
+    fn open(monitor: Rect) -> Result<(Source, Option<String>), String> {
+        match Duplicator::new(monitor) {
+            Ok(d) => Ok((Source::Dxgi(d), None)),
+            Err(e) => GdiGrab::new(monitor).map(|g| (Source::Gdi(g), Some(e))),
+        }
+    }
+}
+
 /// Frames for the model, kept by a capture thread.
 pub struct Eyes {
     pub frame: Frame,
     ring: Arc<Ring<Arc<Rgb>>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    /// Desktop Duplication was refused (why); frames come from BitBlt.
+    pub via_gdi: Option<String>,
 }
 
 impl Eyes {
@@ -219,20 +339,21 @@ impl Eyes {
     /// the frame's image size. Fails at once if the monitor cannot be
     /// duplicated.
     pub fn start(frame: Frame) -> Result<Eyes, String> {
-        let dup = Duplicator::new(frame.region)?;
+        let (src, why_gdi) = Source::open(frame.region)?;
         let ring = Arc::new(Ring::new());
         let active = Arc::new(AtomicBool::new(true));
         let stop = Arc::new(AtomicBool::new(false));
         let (r, a, s) = (Arc::clone(&ring), Arc::clone(&active), Arc::clone(&stop));
         std::thread::Builder::new()
             .name("yui-eyes".into())
-            .spawn(move || watch(dup, frame, &r, &a, &s))
+            .spawn(move || watch(src, frame, &r, &a, &s))
             .map_err(|e| format!("chụp màn hình: {e}"))?;
         Ok(Eyes {
             frame,
             ring,
             active,
             stop,
+            via_gdi: why_gdi,
         })
     }
 
@@ -270,7 +391,7 @@ impl Drop for Eyes {
     }
 }
 
-fn watch(mut dup: Duplicator, frame: Frame, ring: &Ring<Arc<Rgb>>, active: &AtomicBool, stop: &AtomicBool) {
+fn watch(mut src: Source, frame: Frame, ring: &Ring<Arc<Rgb>>, active: &AtomicBool, stop: &AtomicBool) {
     let mut gate = Gate::default();
     let t0 = Instant::now();
     let shrink = |img: &Bgra| frame::shrink(img, frame.width as usize, frame.height as usize);
@@ -278,21 +399,23 @@ fn watch(mut dup: Duplicator, frame: Frame, ring: &Ring<Arc<Rgb>>, active: &Atom
         let started = Instant::now();
         let now_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let on = active.load(Ordering::Relaxed);
-        let got = dup.grab(100, |img| {
-            let thumb = Thumb::of(img);
-            match gate.decide(&thumb, now_ms, on) {
-                Keep::Yes { changed } => Some((shrink(img), changed)),
-                Keep::No => None,
-            }
-        });
+        let mut look = |img: &Bgra| match gate.decide(&Thumb::of(img), now_ms, on) {
+            Keep::Yes { changed } => Some((shrink(img), changed)),
+            Keep::No => None,
+        };
+        let got = match &mut src {
+            Source::Dxgi(d) => d.grab(100, look),
+            Source::Gdi(g) => g.grab(&mut look).map(Some),
+        };
         match got {
             Ok(Some(Some((img, changed)))) => {
                 ring.push(Arc::new(img), changed, Instant::now());
             }
             Ok(None) => {
                 // The screen is still: keep a change that came too soon.
-                if gate.decide_pending(now_ms, on) != Keep::No
-                    && let Some(img) = dup.reread(shrink)
+                if let Source::Dxgi(d) = &mut src
+                    && gate.decide_pending(now_ms, on) != Keep::No
+                    && let Some(img) = d.reread(shrink)
                 {
                     ring.push(Arc::new(img), true, Instant::now());
                 }
@@ -300,10 +423,10 @@ fn watch(mut dup: Duplicator, frame: Frame, ring: &Ring<Arc<Rgb>>, active: &Atom
             Ok(Some(None)) => {}
             Err(_) => {
                 // Access lost (a full-screen app, the secure desktop, a mode
-                // change): start the duplication again.
+                // change): open the capture again.
                 std::thread::sleep(Duration::from_millis(250));
-                match Duplicator::new(frame.region) {
-                    Ok(d) => dup = d,
+                match Source::open(frame.region) {
+                    Ok((s, _)) => src = s,
                     Err(_) => std::thread::sleep(Duration::from_millis(750)),
                 }
             }
