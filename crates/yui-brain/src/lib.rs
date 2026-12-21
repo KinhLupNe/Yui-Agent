@@ -3,4 +3,6 @@
 
 pub mod gemini;
 pub mod live;
+pub mod memory;
 pub mod prompt;
+pub mod realtime;

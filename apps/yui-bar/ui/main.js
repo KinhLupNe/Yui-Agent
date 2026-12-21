@@ -13,6 +13,15 @@ const hint = document.getElementById("hint");
 const status = document.getElementById("status");
 const mic = document.getElementById("mic");
 const bars = [...document.querySelectorAll("#wave i")];
+const tool = document.getElementById("tool");
+
+// Live mode (design 8): one conversation with Yui, who hears, sees the
+// screen and works. "fallback": speak or type a request, yui ask runs it.
+let mode = "live";
+// Live: hide the bar after this long with nothing said or done.
+const LIVE_QUIET_MS = 20000;
+let quietTimer = null;
+let liveWorking = false;
 
 let state = "idle";
 let fadeTimer = null;
@@ -26,7 +35,11 @@ let lastRequest = "";
 let lastByVoice = false;
 
 function placeholder() {
-  input.placeholder = voice ? "Nói hoặc gõ để nhờ Yui..." : "Nhờ Yui làm gì đó...";
+  if (mode === "live") {
+    input.placeholder = voice ? "Cứ nói chuyện với Yui, hoặc gõ..." : "Gõ để nói với Yui...";
+  } else {
+    input.placeholder = voice ? "Nói hoặc gõ để nhờ Yui..." : "Nhờ Yui làm gì đó...";
+  }
 }
 
 function setVoice(on) {
@@ -84,11 +97,24 @@ async function send(text, byVoice = false, before = null) {
   }
 }
 
-form.addEventListener("submit", (e) => {
+form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (state !== "idle") return;
   const text = input.value.trim();
-  if (text) send(text);
+  if (!text) return;
+  if (mode === "live") {
+    try {
+      await invoke("live_text", { text });
+      input.value = "";
+      voiceOwned = false;
+      show(`🗣 ${text}`);
+      liveQuiet();
+    } catch (err) {
+      show(String(err), true);
+    }
+    return;
+  }
+  if (state !== "idle") return;
+  send(text);
 });
 
 input.addEventListener("input", () => {
@@ -151,6 +177,12 @@ listen("bar-notice", ({ payload }) => {
 listen("bar-open", async () => {
   if (state !== "working") reset();
   setVoice(await invoke("listen", { on: true }));
+  mode = await invoke("voice_mode");
+  if (mode === "live") {
+    tool.textContent = "";
+    placeholder();
+    liveQuiet();
+  }
 });
 
 window.addEventListener("blur", () => {
@@ -175,6 +207,12 @@ listen("voice-level", ({ payload }) => {
 });
 
 listen("voice-start", () => {
+  if (mode === "live") {
+    clearTimeout(fadeTimer);
+    bar.classList.remove("fading");
+    liveQuiet();
+    return;
+  }
   if (state === "idle" && (!input.value || voiceOwned)) {
     show("🎤 Đang nghe...");
   }
@@ -182,6 +220,14 @@ listen("voice-start", () => {
 
 listen("voice-interim", ({ payload }) => {
   const text = String(payload);
+  if (mode === "live") {
+    if (input.value && !voiceOwned && document.activeElement === input) return;
+    input.value = text;
+    voiceOwned = true;
+    input.scrollLeft = input.scrollWidth;
+    liveQuiet();
+    return;
+  }
   if (state === "idle") {
     if (input.value && !voiceOwned) return; // the user is typing
     input.value = text;
@@ -240,3 +286,56 @@ listen("voice-error", ({ payload }) => {
 });
 
 placeholder();
+
+// ---- Live ----
+
+// Hide the bar when the conversation goes quiet (Yui keeps the session a
+// few minutes, so speaking after Ctrl+Alt+Y goes on where it was).
+function liveQuiet() {
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => {
+    if (mode === "live" && !liveWorking && !bar.classList.contains("speaking")) {
+      bar.classList.add("fading");
+      setTimeout(() => invoke("hide").then(() => {
+        bar.classList.remove("fading");
+        reset();
+      }), 180);
+    } else {
+      liveQuiet();
+    }
+  }, LIVE_QUIET_MS);
+}
+
+listen("voice-mode", ({ payload }) => {
+  mode = String(payload);
+  placeholder();
+  if (mode === "fallback") {
+    tool.textContent = "";
+    if (state === "idle") show("ℹ Chưa dùng được Live, Yui chuyển về cách nói từng lệnh");
+  }
+});
+
+listen("live-user", ({ payload }) => {
+  input.value = String(payload);
+  voiceOwned = true;
+  liveQuiet();
+});
+
+listen("live-yui", ({ payload }) => {
+  show(`💬 ${payload}`);
+  liveQuiet();
+});
+
+listen("live-tool", ({ payload }) => {
+  tool.textContent = String(payload);
+  liveQuiet();
+});
+
+listen("live-working", ({ payload }) => {
+  liveWorking = Boolean(payload);
+  clearTimeout(fadeTimer);
+  bar.classList.remove("fading");
+  setState(liveWorking ? "working" : "idle");
+  input.readOnly = false;
+  if (!liveWorking) liveQuiet();
+});

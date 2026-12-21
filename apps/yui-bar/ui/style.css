@@ -146,3 +146,15 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .wave i { transition: none; }
 }
+
+/* ---- Live: what Yui's hands are doing ---- */
+.tool {
+  display: none;
+  padding: 0 14px 8px 34px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tool:not(:empty) { display: block; }

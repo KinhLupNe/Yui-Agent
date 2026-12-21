@@ -16,3 +16,8 @@ yui-core.workspace = true
 yui-win.workspace = true
 yui-brain.workspace = true
 serde_json.workspace = true
+
+[features]
+# SQLite compiled in (see yui-brain).
+default = ["sqlite-bundled"]
+sqlite-bundled = ["yui-brain/sqlite-bundled"]

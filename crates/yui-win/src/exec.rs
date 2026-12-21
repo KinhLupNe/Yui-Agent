@@ -270,6 +270,11 @@ impl Session {
         })
     }
 
+    /// The kept screen frames (for the Live session's video).
+    pub fn frames(&self) -> Option<std::sync::Arc<yui_core::frame::Ring<std::sync::Arc<yui_core::frame::Rgb>>>> {
+        self.eyes.as_ref().map(|e| e.frames())
+    }
+
     /// The newest screen frame as JPEG (waits up to `wait` for the first).
     pub fn screenshot(&self, wait: Duration) -> Option<Vec<u8>> {
         self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)

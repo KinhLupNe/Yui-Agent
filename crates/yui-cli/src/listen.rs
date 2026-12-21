@@ -217,7 +217,7 @@ fn connect(keys: Vec<String>, first: usize) -> Receiver<Result<Live, String>> {
 }
 
 /// A 16 kHz mono 16-bit WAV file's samples.
-fn read_wav(path: &str) -> Result<Vec<i16>, String> {
+pub(crate) fn read_wav(path: &str) -> Result<Vec<i16>, String> {
     let b = std::fs::read(path).map_err(|e| format!("không đọc được {path}: {e}"))?;
     if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
         return Err(format!("{path} không phải WAV"));

@@ -51,6 +51,10 @@ struct Bar {
     voice: AtomicBool,
     /// What the listener was last told.
     hearing: Mutex<Option<bool>>,
+    /// The ears are `yui live` (Live mode, design 8), not `yui listen`.
+    live: AtomicBool,
+    /// Live could not be used: run `yui listen` from now on.
+    live_failed: AtomicBool,
 }
 
 /// The tray's voice item, to update its text.
@@ -192,6 +196,7 @@ fn open_bar(app: &AppHandle) {
         }
     }
     hear(app, true);
+    tell_target(app);
     place(&w);
     let _ = w.show();
     let _ = w.set_focus();
@@ -354,6 +359,46 @@ fn barge(app: AppHandle, bar: State<Bar>, text: String) -> Result<bool, String> 
     Ok(stop_only)
 }
 
+/// Live: the window Yui should work on (the one in front when the bar
+/// opened).
+fn tell_target(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    let target = *bar.target.lock().unwrap();
+    if target != 0
+        && bar.live.load(Ordering::SeqCst)
+        && let Some(stdin) = bar.ears.lock().unwrap().as_mut()
+    {
+        let _ = writeln!(stdin, "target {target}");
+        let _ = stdin.flush();
+    }
+}
+
+/// Live: typed words go into the conversation.
+#[tauri::command]
+fn live_text(bar: State<Bar>, text: String) -> Result<(), String> {
+    let text = text.replace(['\n', '\r'], " ").trim().to_string();
+    if text.is_empty() {
+        return Err("Bạn chưa nhập gì".into());
+    }
+    match bar.ears.lock().unwrap().as_mut() {
+        Some(stdin) => {
+            writeln!(stdin, "text {text}").map_err(|e| e.to_string())?;
+            stdin.flush().map_err(|e| e.to_string())
+        }
+        None => Err("Yui chưa sẵn sàng, thử lại sau vài giây".into()),
+    }
+}
+
+/// Which way the bar talks to Yui: "live" or "fallback".
+#[tauri::command]
+fn voice_mode(bar: State<Bar>) -> String {
+    if bar.live.load(Ordering::SeqCst) {
+        "live".into()
+    } else {
+        "fallback".into()
+    }
+}
+
 /// Tell the listener to listen or not (only what changes is sent).
 fn hear(app: &AppHandle, on: bool) {
     let bar = app.state::<Bar>();
@@ -416,17 +461,24 @@ fn voice_label(on: bool) -> &'static str {
 fn start_ears(app: AppHandle) {
     std::thread::spawn(move || {
         let mut starts = 0;
+        let want_live = std::env::var("YUI_LIVE").map(|v| v.trim() != "0").unwrap_or(true);
         loop {
             starts += 1;
+            let bar = app.state::<Bar>();
+            let live = want_live && !bar.live_failed.load(Ordering::SeqCst);
+            bar.live.store(live, Ordering::SeqCst);
             let mut cmd = Command::new(yui_exe());
-            cmd.arg("listen").arg("--bar");
+            cmd.arg(if live { "live" } else { "listen" }).arg("--bar");
+            let target = *bar.target.lock().unwrap();
+            if live && target != 0 {
+                cmd.arg("--hwnd").arg(target.to_string());
+            }
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             no_window(&mut cmd);
             let Ok(mut child) = cmd.spawn() else {
                 let _ = app.emit_to("bar", "voice-error", "không chạy được phần nghe (yui.exe)".to_string());
                 return;
             };
-            let bar = app.state::<Bar>();
             *bar.ears.lock().unwrap() = child.stdin.take();
             *bar.hearing.lock().unwrap() = None;
             let visible = app
@@ -439,8 +491,14 @@ fn start_ears(app: AppHandle) {
                     ear_line(&app, &line);
                 }
             }
-            let _ = child.wait();
+            let code = child.wait().ok().and_then(|c| c.code());
             *bar.ears.lock().unwrap() = None;
+            if live && code == Some(5) {
+                // Live is not available: the hotkey-and-transcribe mode.
+                bar.live_failed.store(true, Ordering::SeqCst);
+                let _ = app.emit_to("bar", "voice-mode", "fallback".to_string());
+                continue;
+            }
             if starts >= 5 {
                 let _ = app.emit_to("bar", "voice-error", "phần nghe dừng nhiều lần, đã tắt".to_string());
                 return;
@@ -473,6 +531,24 @@ fn ear_line(app: &AppHandle, line: &str) {
         "F" => app.emit_to("bar", "voice-final", rest),
         "X" => app.emit_to("bar", "voice-none", ()),
         "N" => app.emit_to("bar", "voice-note", rest),
+        "M" => {
+            let mode = if rest.starts_with("live") { "live" } else { "fallback" };
+            app.emit_to("bar", "voice-mode", mode.to_string())
+        }
+        "U" => app.emit_to("bar", "live-user", rest),
+        "Y" => app.emit_to("bar", "live-yui", rest),
+        "T" => app.emit_to("bar", "live-tool", rest),
+        "W" => {
+            let on = rest.trim() == "1";
+            // Keeps the ears on while the bar is hidden.
+            *app.state::<Bar>().busy.lock().unwrap() = on;
+            // While Yui works the bar must not take focus from the target.
+            #[cfg(windows)]
+            if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+                win::set_no_activate(h, on);
+            }
+            app.emit_to("bar", "live-working", on)
+        }
         "E" => app.emit_to("bar", "voice-error", rest),
         _ => return,
     };
@@ -494,7 +570,15 @@ fn main() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![submit, hide, barge, listen, toggle_voice])
+        .invoke_handler(tauri::generate_handler![
+            submit,
+            hide,
+            barge,
+            listen,
+            toggle_voice,
+            live_text,
+            voice_mode
+        ])
         .setup(move |app| {
             let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
             app.state::<Bar>().voice.store(voice_on, Ordering::SeqCst);

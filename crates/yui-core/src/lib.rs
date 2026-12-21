@@ -14,6 +14,7 @@ pub mod held;
 pub mod keys;
 pub mod log;
 pub mod motion;
+pub mod refs;
 pub mod stream;
 pub mod table;
 pub mod typing;
