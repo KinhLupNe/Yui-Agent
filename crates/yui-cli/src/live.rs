@@ -226,21 +226,39 @@ impl Hands {
         let Some(s) = &self.s else { return };
         let title = focus::title(s.target);
         let exe = focus::exe_name(focus::pid_of(s.target)).unwrap_or_default();
-        let mut note = realtime::screen_note(&title, &exe, &s.table_lines());
-        // Layout for drawing (Skydive 4.2): the picture size, what is drawn
-        // now and where the bar is, in the same pixels as the table.
-        let (w, h) = (s.frame.width, s.frame.height);
-        note.push_str(&format!("Picture: {w}x{h} px; ink 3 px; labels about 15 px high.\n"));
+        // Places in the note are on the same 0-1000 grid over the whole
+        // screen that the model draws on (Skydive 3.4/4.2): one unit system.
+        let grid = Grid::of(s);
+        let lines: Vec<String> = s
+            .table
+            .iter()
+            .map(|e| {
+                let mut l = format!("#{} {} \"{}\"", e.id, e.role, e.name);
+                if e.password {
+                    l.push_str(" [mật khẩu]");
+                } else if let Some(v) = e.value.as_deref().filter(|v| !v.is_empty()) {
+                    l.push_str(&format!(" = \"{}\"", v.chars().take(80).collect::<String>()));
+                }
+                let (x0, y0) = grid.of_physical(e.rect.x as f64, e.rect.y as f64);
+                let (x1, y1) = grid.of_physical((e.rect.x + e.rect.w) as f64, (e.rect.y + e.rect.h) as f64);
+                l.push_str(&format!(" at {x0},{y0}-{x1},{y1}"));
+                l
+            })
+            .collect();
+        let mut note = realtime::screen_note(&title, &exe, &lines);
         let bar = Win(self.bar);
         if self.bar != 0 && focus::visible(bar) {
             let r = focus::window_rect(bar);
-            let (x0, y0) = s.frame.to_image(r.x as f64, r.y as f64);
-            let (x1, y1) = s.frame.to_image((r.x + r.w) as f64, (r.y + r.h) as f64);
-            if x1 > 0 && y1 > 0 && x0 < w && y0 < h {
-                note.push_str(&format!("Yui bar covers {x0},{y0} to {x1},{y1}: never draw there.\n"));
+            let (x0, y0) = grid.of_physical(r.x as f64, r.y as f64);
+            let (x1, y1) = grid.of_physical((r.x + r.w) as f64, (r.y + r.h) as f64);
+            if x1 > x0 && y1 > y0 {
+                note.push_str(&format!("Yui bar covers {x0},{y0}-{x1},{y1}: never draw there.\n"));
             }
         }
-        let drawn = layer1::describe();
+        let drawn: Vec<String> = layer1::describe()
+            .iter()
+            .map(|d| d.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+            .collect();
         if !drawn.is_empty() {
             note.push_str(&format!("Drawn now: {}\n", drawn.join("; ")));
         }
@@ -311,6 +329,95 @@ impl Hands {
             return Err(format!("không thấy \"{desc}\" trên màn hình"));
         }
         Ok(Place::Point(x, y))
+    }
+
+    /// A draw line with places on the 0-1000 screen grid, in picture
+    /// pixels. A bare `circle X Y` snaps to the smallest control under the
+    /// point (Freefall's snap), so the ring hugs it. Lines with `#N` or
+    /// `@"..."` are left as they are.
+    fn grid_line(&self, line: &str) -> Result<String, String> {
+        let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
+        let grid = Grid::of(s);
+        let (head, tail) = match line.find('"') {
+            Some(i) => (&line[..i], &line[i..]),
+            None => (line, ""),
+        };
+        let mut toks: Vec<String> = head
+            .split_whitespace()
+            .flat_map(|t| match t.split_once(',') {
+                Some((a, b)) if a.parse::<f64>().is_ok() && b.parse::<f64>().is_ok() => vec![a.into(), b.into()],
+                _ => vec![t.to_string()],
+            })
+            .collect();
+        let Some(verb) = toks.first().map(|v| v.to_lowercase()) else {
+            return Ok(line.to_string());
+        };
+        if toks.iter().any(|t| t.starts_with('#') || t.starts_with('@')) {
+            return Ok(line.to_string());
+        }
+        let nums: Vec<usize> = (1..toks.len()).filter(|&i| toks[i].parse::<f64>().is_ok()).collect();
+        let vals: Vec<f64> = nums.iter().map(|&i| toks[i].parse().unwrap_or(0.0)).collect();
+        let n = |i: usize| vals[i];
+        let set = |toks: &mut Vec<String>, k: usize, v: i64| toks[nums[k]] = v.to_string();
+        match (verb.as_str(), nums.len()) {
+            ("circle", 2) => {
+                let (x, y) = grid.to_px(n(0), n(1));
+                if let Some(id) = grid.snap(s, x, y) {
+                    return Ok(format!("circle #{id}"));
+                }
+                return Ok(format!("circle {x} {y} 28"));
+            }
+            ("circle", 3) => {
+                let (x, y) = grid.to_px(n(0), n(1));
+                let r = grid.len_px(n(2)).max(8);
+                set(&mut toks, 0, x);
+                set(&mut toks, 1, y);
+                set(&mut toks, 2, r);
+            }
+            ("box", 4) => {
+                // x1 y1 x2 y2 on the grid -> X Y W H in pixels.
+                let (x0, y0) = grid.to_px(n(0).min(n(2)), n(1).min(n(3)));
+                let (x1, y1) = grid.to_px(n(0).max(n(2)), n(1).max(n(3)));
+                set(&mut toks, 0, x0);
+                set(&mut toks, 1, y0);
+                set(&mut toks, 2, (x1 - x0).max(4));
+                set(&mut toks, 3, (y1 - y0).max(4));
+            }
+            ("arrow" | "line", 4) => {
+                for k in [0, 2] {
+                    let (x, y) = grid.to_px(n(k), n(k + 1));
+                    set(&mut toks, k, x);
+                    set(&mut toks, k + 1, y);
+                }
+            }
+            ("step", 3) => {
+                let (x, y) = grid.to_px(n(1), n(2));
+                set(&mut toks, 1, x);
+                set(&mut toks, 2, y);
+            }
+            ("label" | "card" | "text", 2) => {
+                let (x, y) = grid.to_px(n(0), n(1));
+                set(&mut toks, 0, x);
+                set(&mut toks, 1, y);
+            }
+            ("point", 2) => {
+                let (x, y) = grid.to_px(n(0), n(1));
+                let rest: Vec<String> = toks
+                    .iter()
+                    .skip(1)
+                    .filter(|t| t.parse::<f64>().is_err())
+                    .cloned()
+                    .collect();
+                let mut out = format!("point {x},{y}");
+                for r in rest {
+                    out.push(' ');
+                    out.push_str(&r);
+                }
+                return Ok(format!("{out} {tail}").trim().to_string());
+            }
+            _ => return Ok(line.to_string()),
+        }
+        Ok(format!("{} {tail}", toks.join(" ")).trim().to_string())
     }
 
     /// `circle T` ("khoanh tròn"): a ring around a control or a place, in
@@ -433,6 +540,23 @@ impl Hands {
         }
         let mut lines = Vec::new();
         for (i, src) in sources.iter().enumerate() {
+            // Draw lines place things on the 0-1000 screen grid.
+            let src_px;
+            let src = if draw {
+                src_px = match self.grid_line(src) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        return (
+                            format!("lỗi ở dòng {} ({src}): {e}. Chưa làm dòng nào.", i + 1),
+                            false,
+                            None,
+                        );
+                    }
+                };
+                src_px.as_str()
+            } else {
+                src
+            };
             let resolved = match self.resolve_line(src) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1573,6 +1697,59 @@ pub fn main(args: &Args) -> ExitCode {
                 AgentEvent::Error(m) => out.line('N', &format!("Live báo lỗi: {m}")),
             }
         }
+    }
+}
+
+/// The 0-1000 grid over the whole screen (the frame the model sees), in
+/// both directions to the session's picture pixels.
+struct Grid {
+    w: f64,
+    h: f64,
+    region: yui_core::coords::Rect,
+}
+
+impl Grid {
+    fn of(s: &Session) -> Grid {
+        Grid {
+            w: s.frame.width as f64,
+            h: s.frame.height as f64,
+            region: s.frame.region,
+        }
+    }
+
+    fn to_px(&self, gx: f64, gy: f64) -> (i64, i64) {
+        let x = (gx.clamp(0.0, 1000.0) / 1000.0 * self.w).round().min(self.w - 1.0);
+        let y = (gy.clamp(0.0, 1000.0) / 1000.0 * self.h).round().min(self.h - 1.0);
+        (x as i64, y as i64)
+    }
+
+    fn len_px(&self, g: f64) -> i64 {
+        (g.abs() / 1000.0 * (self.w + self.h) / 2.0).round() as i64
+    }
+
+    fn of_physical(&self, x: f64, y: f64) -> (i64, i64) {
+        let r = &self.region;
+        let gx = ((x - r.x as f64) / r.w.max(1) as f64 * 1000.0)
+            .round()
+            .clamp(0.0, 1000.0);
+        let gy = ((y - r.y as f64) / r.h.max(1) as f64 * 1000.0)
+            .round()
+            .clamp(0.0, 1000.0);
+        (gx as i64, gy as i64)
+    }
+
+    /// The smallest control of the table under a picture point, when it is
+    /// small enough to circle.
+    fn snap(&self, s: &Session, x: i64, y: i64) -> Option<u32> {
+        let r = &self.region;
+        let px = r.x as f64 + (x as f64 + 0.5) / self.w * r.w as f64;
+        let py = r.y as f64 + (y as f64 + 0.5) / self.h * r.h as f64;
+        s.table
+            .iter()
+            .filter(|e| !refs::CONTAINER_ROLES.contains(&e.role) && e.rect.contains(px, py))
+            .filter(|e| e.rect.w * 5 < r.w * 2 && e.rect.h * 5 < r.h * 2)
+            .min_by_key(|e| e.rect.w as i64 * e.rect.h as i64)
+            .map(|e| e.id)
     }
 }
 

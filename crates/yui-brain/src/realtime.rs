@@ -66,10 +66,12 @@ type "one line" | type T "text" (fills field T) | press Ctrl+L | press Enter
 open "Chrome" | open "https://example.com" | wait 500
 confirm "what you are about to do" (before anything irreversible)
 COMMANDS for draw
-point T "label" | box T "label" | circle T | step K T "label" | label T "text" | card T "text" | erase @id | clear
+You see the WHOLE screen. Places in draw lines are points on a 0-1000 grid over the newest frame (X from the left edge, Y from the top edge), so anything you can see can be shown: a control, a taskbar icon, the desktop, another window. The SCREEN note gives each control's place on the same grid ("at x0,y0-x1,y1").
+circle X Y (rings the thing at that point) | box X1 Y1 X2 Y2 "label" | arrow X1 Y1 X2 Y2 "label" | step K X Y "label" | label X Y "text" | card X Y "text" | point X Y "label" | erase @id | clear
+#N works too for a control in the table (circle #N, box #N "label", step K #N "label").
 HOW TO DRAW (like a person guiding with a pen)
 - One button or field: circle or box on its #N, with at most a 2-4 word label. Several steps: step 1, step 2... on each control, short labels. A longer explanation: one card placed in empty space, not on the thing it explains.
-- Keep drawings off the Yui bar (its area is in the SCREEN note) and off the text the user must read. Use the picture size in the SCREEN note.
+- Keep drawings off the Yui bar (its area is in the SCREEN note) and off the text the user must read.
 - When a step is done, erase its drawings (erase @id) or clear; "Drawn now" in the SCREEN note lists what is on screen.
 "khoanh tròn" means circle; "khoanh"/"đóng khung" means box. Circle small things (a button, an icon, a word); for a whole window or panel use box. Drawings fade by themselves after about 20 s.
 When the user says "tắt", "xoá", "bỏ đi" (or similar) while your drawings are on screen, they mean the drawings: draw "clear". Do not close any app for that.
