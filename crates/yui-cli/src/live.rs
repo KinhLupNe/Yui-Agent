@@ -184,12 +184,12 @@ fn own_window(w: Win) -> bool {
 }
 
 /// A small model's JSON answer about a screenshot, key after key.
-fn look(brain: &Gemini, system: &str, user: String, image: Vec<u8>) -> Result<Value, String> {
+fn look(brain: &Arc<Gemini>, system: &str, user: String, image: Vec<u8>) -> Result<Value, String> {
     ask_json(brain, system, user, Some(image))
 }
 
 /// A small JSON answer from the fast models (decider, then 3.1 flash-lite).
-fn ask_json(brain: &Gemini, system: &str, user: String, image: Option<Vec<u8>>) -> Result<Value, String> {
+fn ask_json(brain: &Arc<Gemini>, system: &str, user: String, image: Option<Vec<u8>>) -> Result<Value, String> {
     let models: Vec<String> = [gemini::DECIDER_MODEL, "gemini-3.1-flash-lite"]
         .iter()
         .map(|m| m.to_string())
@@ -202,13 +202,47 @@ fn ask_json(brain: &Gemini, system: &str, user: String, image: Option<Vec<u8>>) 
         max_tokens: 300,
         image,
     };
+    // Two slots at once (another key or model): the first good answer
+    // wins, so one slow or failing slot does not hold the user up.
+    let slots = brain.slots(&models);
+    let parse = |text: String| -> Result<Value, String> {
+        let t = text.trim().trim_start_matches("```json").trim_matches('`').trim();
+        serde_json::from_str(t).map_err(|e| format!("trả lời lạ: {e}"))
+    };
+    let one = |brain: &Gemini, slot: &str, r: &Request| {
+        let t0 = Instant::now();
+        let got = brain.generate(slot, r);
+        // Timing for tuning, never the key: a slot is model#fingerprint.
+        eprintln!(
+            "vision {} {} ms {}",
+            slot.split('#').next().unwrap_or(""),
+            t0.elapsed().as_millis(),
+            if got.is_ok() { "ok" } else { "err" }
+        );
+        got.map(|(t, _)| t)
+    };
     let mut last = String::from("không có model");
-    for slot in brain.slots(&models) {
-        match brain.generate(&slot, &r) {
-            Ok((text, _)) => {
-                let t = text.trim().trim_start_matches("```json").trim_matches('`').trim();
-                return serde_json::from_str(t).map_err(|e| format!("trả lời lạ: {e}"));
-            }
+    let mut rest = slots.into_iter();
+    let (tx, rx) = mpsc::channel();
+    let mut racing = 0;
+    for slot in rest.by_ref().take(2) {
+        let (tx, brain, r) = (tx.clone(), Arc::clone(brain), r.clone());
+        racing += 1;
+        std::thread::spawn(move || {
+            let _ = tx.send(one(&brain, &slot, &r));
+        });
+    }
+    drop(tx);
+    for _ in 0..racing {
+        match rx.recv() {
+            Ok(Ok(text)) => return parse(text),
+            Ok(Err(e)) => last = e,
+            Err(_) => break,
+        }
+    }
+    for slot in rest {
+        match one(brain, &slot, &r) {
+            Ok(text) => return parse(text),
             Err(e) => last = e,
         }
     }
@@ -221,28 +255,32 @@ struct Crop {
     y: u32,
     w: u32,
     h: u32,
-    zoom: u32,
+    /// Output pixels per screen pixel (below 1 shrinks, above 1 enlarges).
+    zoom: f64,
 }
 
 /// Ask the vision model for a box around `desc` inside `c`. The answer is
 /// Gemini's own box_2d (0-1000 over the image it saw), turned back into the
 /// screen's pixels here, so the model never does arithmetic.
-fn locate_in(brain: &Gemini, desc: &str, f: &Rgb, c: &Crop) -> Result<Option<(u32, u32, u32, u32)>, String> {
-    let (w, h, z) = (c.w as usize, c.h as usize, c.zoom.max(1) as usize);
-    let mut data = Vec::with_capacity(w * h * z * z * 3);
-    for yy in 0..h * z {
-        let row = (c.y as usize + yy / z).min(f.height - 1) * f.width;
-        for xx in 0..w * z {
-            let i = (row + (c.x as usize + xx / z).min(f.width - 1)) * 3;
+fn locate_in(brain: &Arc<Gemini>, desc: &str, f: &Rgb, c: &Crop) -> Result<Option<(u32, u32, u32, u32)>, String> {
+    let z = c.zoom.max(0.1);
+    let (ow, oh) = (((c.w as f64) * z).round().max(1.0) as usize, ((c.h as f64) * z).round().max(1.0) as usize);
+    let mut data = Vec::with_capacity(ow * oh * 3);
+    for yy in 0..oh {
+        let sy = (c.y as usize + (yy as f64 / z) as usize).min(f.height - 1);
+        let row = sy * f.width;
+        for xx in 0..ow {
+            let sx = (c.x as usize + (xx as f64 / z) as usize).min(f.width - 1);
+            let i = (row + sx) * 3;
             data.extend_from_slice(&f.data[i..i + 3]);
         }
     }
     let img = Rgb {
-        width: w * z,
-        height: h * z,
+        width: ow,
+        height: oh,
         data,
     };
-    let jpeg = frame::jpeg(&img, 90)?;
+    let jpeg = frame::jpeg(&img, 85)?;
     let user = if c.w == f.width as u32 && c.h == f.height as u32 {
         format!("Find: {desc}")
     } else {
@@ -279,6 +317,9 @@ struct Hands {
     s: Option<Session>,
     target: isize,
     places: HashMap<String, Place>,
+    /// Things found before, with the screen they were found on: reused
+    /// while the screen there has not changed (the taskbar rarely does).
+    found: Vec<(String, Place, Arc<Rgb>)>,
     next_t: u32,
     last_note: String,
     /// The Yui bar's window: drawings stay off it.
@@ -376,8 +417,23 @@ impl Hands {
             .ok_or("không chụp được màn hình để tìm")?;
         let f = &k.frame;
         let (fw, fh) = (f.width as u32, f.height as u32);
+        let key = desc.trim().to_lowercase();
+        if let Some((_, p, _)) = self.found.iter().find(|(d, Place::Point(x, y, _), seen)| {
+            *d == key && !patch_changed(seen, f, *x as usize, *y as usize)
+        }) {
+            eprintln!("vision cache hit");
+            return Ok(p.clone());
+        }
         // Pass 1: the whole screen, a box in Gemini's own 0-1000 space.
-        let whole = Crop { x: 0, y: 0, w: fw, h: fh, zoom: 1 };
+        // Pass 1 on a smaller picture: fewer bytes and image tokens, and
+        // pass 2 fixes the aim anyway.
+        let whole = Crop {
+            x: 0,
+            y: 0,
+            w: fw,
+            h: fh,
+            zoom: (1280.0 / fw.max(fh) as f64).min(1.0),
+        };
         let not_found = || format!("không thấy \"{desc}\" trên màn hình");
         let b = locate_in(&self.brain, desc, f, &whole)?.ok_or_else(not_found)?;
         // Pass 2: look again, close up, around what pass 1 found
@@ -391,7 +447,7 @@ impl Hands {
             y: y0,
             w: side.min(fw),
             h: side.min(fh),
-            zoom: (768 / side.min(fw).max(1)).clamp(1, 3),
+            zoom: (768.0 / side.min(fw).max(1) as f64).clamp(1.0, 3.0),
         };
         let b = match locate_in(&self.brain, desc, f, &near) {
             Ok(Some(b2)) => b2,
@@ -401,7 +457,13 @@ impl Hands {
         // Ring it: half the diagonal plus a little air (button_plan 8).
         let (bw, bh) = ((b.2 - b.0) as f64, (b.3 - b.1) as f64);
         let r = ((bw * bw + bh * bh).sqrt() / 2.0 + 4.0).round().max(12.0) as u32;
-        Ok(Place::Point(cx.min(fw - 1), cy.min(fh - 1), r))
+        let p = Place::Point(cx.min(fw - 1), cy.min(fh - 1), r);
+        self.found.retain(|(d, _, _)| *d != key);
+        if self.found.len() >= 16 {
+            self.found.remove(0);
+        }
+        self.found.push((key, p.clone(), Arc::clone(&k.frame)));
+        Ok(p)
     }
 
     /// A line the model wrote in picture pixels (the video frame it sees),
@@ -855,6 +917,7 @@ fn hands(
         s: None,
         target,
         places: HashMap::new(),
+        found: Vec::new(),
         next_t: 0,
         last_note: String::new(),
         bar: 0,
