@@ -17,8 +17,15 @@ pub const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const PLANNER_MODEL: &str = "gemini-3.8-flash";
 /// Decider model: small and fast (override with YUI_DECIDER_MODEL).
 pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
-/// Tried in order when the planner model is overloaded or unreachable.
-pub const PLANNER_FALLBACKS: [&str; 2] = ["gemini-3.5-flash-lite", "gemini-flash-latest"];
+/// Tried in order when the planner model is overloaded, out of quota or
+/// unreachable. Each model has its own free quota, so a used-up 3.8 still
+/// leaves the 3.5 ones.
+pub const PLANNER_FALLBACKS: [&str; 4] = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.7-flash",
+    "gemini-flash-lite-latest",
+];
 
 /// Statuses worth trying another model for: overloaded, rate limited,
 /// server error, model gone.
@@ -230,7 +237,7 @@ impl Gemini {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(8)))
             // An overloaded model can take many seconds to say so.
-            .timeout_recv_response(Some(Duration::from_secs(7)))
+            .timeout_recv_response(Some(Duration::from_secs(12)))
             .timeout_global(Some(Duration::from_secs(120)));
         #[cfg(windows)]
         let builder = builder.tls_config(
