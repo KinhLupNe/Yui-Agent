@@ -1,9 +1,9 @@
 name: CI
 
+# Off by default (the owner tests on their own machine): run it by hand
+# from the Actions tab ("Run workflow") when wanted.
 on:
-  push:
-    branches: [main, "claude/**"]
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
