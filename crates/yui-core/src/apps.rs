@@ -34,6 +34,12 @@ const ALIASES: &[(&[&str], &str)] = &[
         ],
         "explorer",
     ),
+    (&["downloads", "download", "tai ve", "tai xuong"], "shell:Downloads"),
+    (&["documents", "tai lieu"], "shell:Personal"),
+    (&["desktop", "man hinh nen"], "shell:Desktop"),
+    (&["pictures", "anh", "hinh anh"], "shell:My Pictures"),
+    (&["music", "nhac"], "shell:My Music"),
+    (&["videos", "video"], "shell:My Video"),
     (&["paint", "ve"], "mspaint"),
     (&["terminal", "dong lenh"], "wt"),
     (&["task manager", "quan ly tac vu"], "taskmgr"),
@@ -47,7 +53,11 @@ const ALIASES: &[(&[&str], &str)] = &[
 
 fn is_url(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
-    l.contains("://") || l.starts_with("www.") || l.starts_with("ms-settings:") || l.starts_with("mailto:")
+    l.contains("://")
+        || l.starts_with("www.")
+        || l.starts_with("ms-settings:")
+        || l.starts_with("mailto:")
+        || l.starts_with("shell:")
 }
 
 fn looks_like_path(s: &str) -> bool {
@@ -156,6 +166,13 @@ mod tests {
         );
         assert_eq!(resolve(r"D:\Project", &[]), Launch::Path(r"D:\Project".into()));
         assert_eq!(resolve("%USERPROFILE%", &[]), Launch::Path("%USERPROFILE%".into()));
+    }
+
+    #[test]
+    fn known_folders() {
+        assert_eq!(resolve("Downloads", &[]), Launch::Url("shell:Downloads".into()));
+        assert_eq!(resolve("tài liệu", &[]), Launch::Url("shell:Personal".into()));
+        assert_eq!(resolve("thư mục", &[]), Launch::Command("explorer".into()));
     }
 
     #[test]

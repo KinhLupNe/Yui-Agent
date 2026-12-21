@@ -104,6 +104,10 @@ say   "câu nói"          done "tóm tắt"         confirm "việc cần duy�
 | `--json` | `yui table` in JSON |
 | `--max-turns <n>` | Số lượt tối đa của `yui ask` (mặc định 8) |
 
+## Test
+
+- Giai đoạn 2: [docs/test-giai-doan-2.md](docs/test-giai-doan-2.md). Test nhanh: `powershell -ExecutionPolicy Bypass -File scripts\thu-nhanh.ps1`.
+
 ## Thiết kế
 
 Bản thiết kế đầy đủ nằm ngoài repo. Phần giai đoạn 1 là mục 11. Mã nguồn tham khảo: Freefall và Hover (đều MIT), xem `THIRD_PARTY_LICENSES`.

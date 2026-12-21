@@ -186,7 +186,28 @@ pub fn route(req: &str) -> Option<Route> {
         }
     }
 
+    // Several steps ("mở file rồi in ra") need the planner.
+    let padded = format!(" {s} ");
+    if [" roi ", " sau do ", " xong ", " va ", " then ", " and "]
+        .iter()
+        .any(|c| padded.contains(c))
+    {
+        return None;
+    }
+
     // Scrolling.
+    if ["cuon xuong nhieu", "keo xuong nhieu", "cuon xuong that nhieu"].contains(&s.as_str()) {
+        return Some(Route::Commands(vec![Command::Scroll {
+            target: None,
+            notches: -15,
+        }]));
+    }
+    if ["cuon len nhieu", "keo len nhieu"].contains(&s.as_str()) {
+        return Some(Route::Commands(vec![Command::Scroll {
+            target: None,
+            notches: 15,
+        }]));
+    }
     if let Some(n) = with_count(&s, &["cuon xuong", "keo xuong", "scroll down", "luot xuong"], 5, 50) {
         return Some(Route::Commands(vec![Command::Scroll {
             target: None,
@@ -227,7 +248,17 @@ pub fn route(req: &str) -> Option<Route> {
         (&["mo lai tab", "reopen tab"], "Ctrl+Shift+T"),
         (&["quay lai", "tro lai", "back", "go back"], "Alt+Left"),
         (&["tien toi", "di toi", "forward", "go forward"], "Alt+Right"),
-        (&["tai lai", "lam moi", "reload", "refresh"], "F5"),
+        (
+            &[
+                "tai lai",
+                "tai lai trang",
+                "lam moi",
+                "lam moi trang",
+                "reload",
+                "refresh",
+            ],
+            "F5",
+        ),
         (&["trang sau", "page down", "xuong trang"], "PageDown"),
         (&["trang truoc", "page up", "len trang"], "PageUp"),
         (&["len dau", "ve dau trang", "top"], "Ctrl+Home"),
@@ -279,7 +310,14 @@ pub fn route(req: &str) -> Option<Route> {
     ] {
         if s.starts_with(p) {
             let what = original(p.chars().count());
-            let what = what.trim_matches(['"', '“', '”']).trim().to_string();
+            let mut what = what.trim_matches(['"', '“', '”']).trim().to_string();
+            // "mở thư mục Downloads": the folder's name is what to open.
+            for f in ["thu muc ", "folder "] {
+                if fold(&what).starts_with(f) && what.chars().count() > f.len() {
+                    what = what.chars().skip(f.len()).collect::<String>().trim().to_string();
+                    break;
+                }
+            }
             if what.is_empty() || what.contains(['\n', '\r']) {
                 return None;
             }
@@ -425,5 +463,43 @@ mod tests {
         assert_eq!(route("tìm vé máy bay rẻ nhất đi Đà Nẵng"), None);
         assert_eq!(route(""), None);
         assert_eq!(route("  ...  "), None);
+    }
+}
+
+#[cfg(test)]
+mod samples {
+    //! `examples/requests.txt`: sample requests and where each must go,
+    //! checked offline in milliseconds.
+
+    use super::{Route, route};
+
+    fn routed(req: &str) -> String {
+        match route(req) {
+            None => "model".into(),
+            Some(Route::Repeat) => "repeat".into(),
+            Some(Route::Commands(c)) => c.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" ; "),
+        }
+    }
+
+    #[test]
+    fn sample_requests_route_as_expected() {
+        let mut wrong = Vec::new();
+        let mut n = 0;
+        for line in include_str!("../../../examples/requests.txt").lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (req, want) = line
+                .split_once(" => ")
+                .unwrap_or_else(|| panic!("no \" => \" in: {line}"));
+            n += 1;
+            let got = routed(req.trim());
+            if got != want.trim() {
+                wrong.push(format!("{req}\n    muốn: {want}\n    ra:   {got}"));
+            }
+        }
+        assert!(n >= 50, "only {n} samples");
+        assert!(wrong.is_empty(), "{} / {n} sai:\n{}", wrong.len(), wrong.join("\n"));
     }
 }
