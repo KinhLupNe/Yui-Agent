@@ -18,7 +18,7 @@ pub const PLANNER_MODEL: &str = "gemini-3.8-flash";
 /// Decider model: small and fast (override with YUI_DECIDER_MODEL).
 pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
 /// Tried in order when the planner model is overloaded or unreachable.
-pub const PLANNER_FALLBACKS: [&str; 2] = ["gemini-flash-latest", "gemini-3.5-flash-lite"];
+pub const PLANNER_FALLBACKS: [&str; 2] = ["gemini-3.5-flash-lite", "gemini-flash-latest"];
 
 /// Statuses worth trying another model for: overloaded, rate limited,
 /// server error, model gone.
@@ -164,7 +164,7 @@ impl Gemini {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(8)))
             // An overloaded model can take many seconds to say so.
-            .timeout_recv_response(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(7)))
             .timeout_global(Some(Duration::from_secs(120)));
         #[cfg(windows)]
         let builder = builder.tls_config(
@@ -213,16 +213,19 @@ impl Gemini {
 
     /// Stream from the first model in `models` that answers. A model that
     /// is overloaded, rate limited or unreachable before any text arrives
-    /// is skipped for the next. Returns the model that answered.
+    /// is skipped for the next; `on_skip(model, error, ms)` hears about it.
+    /// Returns the model that answered.
     pub fn stream_any(
         &self,
         models: &[String],
         r: &Request,
         on_text: &mut dyn FnMut(&str) -> bool,
+        on_skip: &mut dyn FnMut(&str, &str, f64),
     ) -> Result<(String, Timing), String> {
         let mut errors = Vec::new();
         for (i, model) in models.iter().enumerate() {
             let mut got_text = false;
+            let t0 = Instant::now();
             let mut relay = |t: &str| {
                 got_text = true;
                 on_text(t)
@@ -238,6 +241,7 @@ impl Gemini {
                         errors.push(format!("{model}: {e}"));
                         return Err(errors.join("; "));
                     }
+                    on_skip(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
                     errors.push(format!("{model}: {e}"));
                 }
             }
@@ -249,7 +253,7 @@ impl Gemini {
         })
     }
 
-    fn worth_another(e: &str) -> bool {
+    pub fn worth_another(e: &str) -> bool {
         if let Some(rest) = e.strip_prefix("Gemini HTTP ") {
             return rest.get(..3).and_then(|c| c.parse().ok()).is_some_and(retryable);
         }

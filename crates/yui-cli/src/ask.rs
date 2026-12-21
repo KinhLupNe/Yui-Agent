@@ -45,6 +45,52 @@ fn remember(req: &str) {
     }
 }
 
+/// How long a model that answered "busy" is skipped.
+const BUSY_SECS: u64 = 10 * 60;
+
+fn busy_path() -> Option<std::path::PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|d| std::path::PathBuf::from(d).join("Yui").join("busy_models.txt"))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Recent "busy" marks: (unix secs, model), lines "<secs> <model>".
+fn busy_marks() -> Vec<(u64, String)> {
+    let Some(text) = busy_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    let now = now_secs();
+    text.lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter_map(|(t, m)| Some((t.parse::<u64>().ok()?, m.trim().to_string())))
+        .filter(|(t, _)| now.saturating_sub(*t) < BUSY_SECS)
+        .collect()
+}
+
+/// Models that were busy in the last few minutes.
+fn busy_models() -> Vec<String> {
+    busy_marks().into_iter().map(|(_, m)| m).collect()
+}
+
+fn mark_busy(model: &str) {
+    let Some(p) = busy_path() else { return };
+    let mut lines: Vec<String> = busy_marks()
+        .into_iter()
+        .filter(|(_, m)| m != model)
+        .map(|(t, m)| format!("{t} {m}"))
+        .collect();
+    lines.push(format!("{} {model}", now_secs()));
+    let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+    let _ = std::fs::write(p, lines.join("\n"));
+}
+
 fn model(var: &str, default: &str) -> String {
     std::env::var(var)
         .ok()
@@ -137,6 +183,10 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             planners.push(m.to_string());
         }
     }
+    // Models that were busy a moment ago go last, so they are tried only
+    // when nothing else answers.
+    let busy = busy_models();
+    planners.sort_by_key(|m| busy.contains(m));
     let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
 
     // The decider runs while the planner starts.
@@ -209,6 +259,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             max_tokens: 2048,
         };
 
+        let mut s_notes: Vec<String> = Vec::new();
         let mut stream = LineStream::new();
         let mut guard = StreamGuard::new();
         let mut end: Option<TurnEnd> = None;
@@ -342,17 +393,30 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             }
         };
 
-        let streamed = brain.stream_any(&planners, &r, &mut |text| {
-            if state::control() == Control::Stopped {
-                return false;
-            }
-            for item in stream.push(text) {
-                if !on_item(item, s, &mut history) {
+        let streamed = brain.stream_any(
+            &planners,
+            &r,
+            &mut |text| {
+                if state::control() == Control::Stopped {
                     return false;
                 }
-            }
-            true
-        });
+                for item in stream.push(text) {
+                    if !on_item(item, s, &mut history) {
+                        return false;
+                    }
+                }
+                true
+            },
+            &mut |m, e, ms| {
+                s_notes.push(format!("planner {m} bỏ qua sau {ms:.0} ms: {e}"));
+                if Gemini::worth_another(e) {
+                    mark_busy(m);
+                }
+            },
+        );
+        for n in s_notes.drain(..) {
+            s.log_note(Stage::Model, n);
+        }
         if let Some(item) = stream.finish() {
             on_item(item, s, &mut history);
         }
