@@ -24,6 +24,7 @@ tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2.4"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
+yui-core = { path = "../../crates/yui-core" }
 
 [target.'cfg(windows)'.dependencies]
 yui-win = { path = "../../crates/yui-win" }
