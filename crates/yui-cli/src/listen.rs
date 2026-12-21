@@ -39,6 +39,9 @@ use crate::Args;
 const MIN_VOICED_MS: u32 = 240;
 /// Audio goes up in chunks of this many samples (100 ms).
 const CHUNK: usize = 1600;
+/// After the speech ends (700 ms of quiet), hold this long more for the
+/// user to go on: about 1.2 s of quiet in all ends a sentence.
+const HOLD_MS: u64 = 500;
 /// After the speech ends: wait this long with no new text before taking
 /// what has been heard...
 const SETTLE_MS: u64 = 500;
@@ -441,6 +444,10 @@ pub fn main(args: &Args) -> ExitCode {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
+                if args.arg.is_some() {
+                    // The test file is over.
+                    return ExitCode::SUCCESS;
+                }
                 out.line('E', "micro đã tắt");
                 return ExitCode::from(1);
             }
@@ -520,6 +527,11 @@ pub fn main(args: &Args) -> ExitCode {
         let finished = utter.as_ref().is_some_and(|u| {
             let Some(end) = u.ended_at else { return false };
             let waited = end.elapsed().as_millis() as u64;
+            // A pause in the middle of a sentence: give the user a moment
+            // to go on before the sentence is taken.
+            if waited < HOLD_MS {
+                return false;
+            }
             let no_live = !use_live || u.live_broke || (live.is_none() && connecting.is_none());
             if no_live {
                 return true;

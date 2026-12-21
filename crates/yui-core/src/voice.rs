@@ -22,6 +22,8 @@ pub const FRAME: usize = 320;
 pub const VOICE_DB: f32 = 11.0;
 /// Below this absolute level (dBFS) nothing counts as voice.
 pub const MIN_DB: f32 = -52.0;
+/// The floor taken from the first frame is at most this (dBFS).
+pub const FIRST_FLOOR_DB: f32 = -40.0;
 /// Voiced frames in a row before speech starts (60 ms).
 pub const START_FRAMES: u32 = 3;
 /// Quiet frames in a row that end the speech (700 ms).
@@ -175,14 +177,20 @@ impl Vad {
     fn frame(&mut self, frame: &[i16], out: &mut Vec<VadOut>) {
         self.frames += 1;
         let e = db(frame);
-        let settling = self.frames < 25;
-        let voiced = !settling && e > MIN_DB && e > self.floor_db + VOICE_DB;
+        // The first frame sets the floor (capped, in case the user is
+        // already speaking): speech right when the mic opens still counts.
+        if self.frames == 1 {
+            self.floor_db = e.min(FIRST_FLOOR_DB);
+            let bd = self.band_db(frame);
+            for (f, d) in self.band_floor.iter_mut().zip(bd) {
+                *f = d.min(FIRST_FLOOR_DB - 10.0);
+            }
+        }
+        let voiced = e > MIN_DB && e > self.floor_db + VOICE_DB;
 
         // The floor: quick down, slow up; very slow while speaking, so a
         // fan that starts mid-sentence is learned too.
-        let (up, down) = if settling {
-            (0.3, 0.3)
-        } else if self.speaking || voiced {
+        let (up, down) = if self.speaking || voiced {
             (0.002, 0.05)
         } else {
             (0.02, 0.2)
@@ -194,9 +202,7 @@ impl Vad {
         for (i, &d) in bd.iter().enumerate() {
             // A band of a few bins jumps a lot frame to frame: its floor
             // follows the mean (not the dips) and the bar needs a margin.
-            let (up, down) = if settling {
-                (0.3, 0.3)
-            } else if voiced || self.speaking {
+            let (up, down) = if voiced || self.speaking {
                 (0.002, 0.02)
             } else {
                 (0.05, 0.05)
@@ -513,6 +519,28 @@ mod tests {
         // Audio flows only between start and end.
         let first_end = out.iter().position(|o| matches!(o, VadOut::End { .. })).unwrap();
         assert_eq!(first_end, out.len() - 1);
+    }
+
+    #[test]
+    fn speech_at_once_is_not_lost() {
+        let mut seed = 5;
+        let mut v = Vad::new();
+        // Speech 100 ms after the mic opens.
+        let mut s = noise(FRAME * 5, &mut seed);
+        s.extend(voice(RATE as usize / 2, 0));
+        s.extend(noise(RATE as usize * 2, &mut seed));
+        let out = run(&mut v, &s);
+        match &out[0] {
+            VadOut::Start(pre) => assert!(pre.len() >= FRAME * 5, "{}", pre.len()),
+            o => panic!("{o:?}"),
+        }
+        assert!(out.iter().any(|o| matches!(o, VadOut::End { .. })));
+        // Even speech in the very first frame.
+        let mut v = Vad::new();
+        let mut s = voice(RATE as usize / 2, 0);
+        s.extend(noise(RATE as usize * 2, &mut seed));
+        let out = run(&mut v, &s);
+        assert!(matches!(out[0], VadOut::Start(_)), "{:?}", out.len());
     }
 
     #[test]
