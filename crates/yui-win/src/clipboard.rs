@@ -1,22 +1,35 @@
 //! Long text goes through the clipboard (design 6.2), and the clipboard is
-//! put back afterwards. Only a clipboard holding text (or nothing) is
-//! borrowed: anything else (an image, files) cannot be restored faithfully,
-//! so the caller types character by character instead.
+//! put back afterwards. Every format held in global memory is copied out
+//! and restored, which covers text, rich text, HTML and browsers' private
+//! formats. A clipboard holding a GDI object that cannot be rebuilt from
+//! another format (a bare bitmap, a metafile) is not borrowed: the caller
+//! must then find another way to enter the text.
 
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::core::w;
 
 use crate::input;
 
-const CF_TEXT: u32 = 1;
-const CF_OEMTEXT: u32 = 7;
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_PALETTE: u32 = 9;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_DIB: u32 = 8;
+const CF_DIBV5: u32 = 17;
+const CF_OWNERDISPLAY: u32 = 0x80;
+const CF_DSPBITMAP: u32 = 0x82;
+const CF_DSPMETAFILEPICT: u32 = 0x83;
+const CF_DSPENHMETAFILE: u32 = 0x8E;
 const CF_UNICODETEXT: u32 = 13;
-const CF_LOCALE: u32 = 16;
+/// Clipboard contents larger than this are not borrowed.
+const MAX_BACKUP_BYTES: usize = 64 << 20;
 
 struct Open;
 
@@ -42,73 +55,125 @@ impl Drop for Open {
     }
 }
 
-/// What is on the clipboard: Ok(None) when empty, Ok(Some(text)) when it
-/// holds text only, Err when it holds something that cannot be restored.
-fn read_text_only(_open: &Open) -> Result<Option<String>, String> {
+/// A copy of what was on the clipboard: (format, bytes) for each format.
+type Backup = Vec<(u32, Vec<u8>)>;
+
+/// Formats whose handle is not global memory.
+fn is_gdi(f: u32) -> bool {
+    matches!(
+        f,
+        CF_BITMAP
+            | CF_METAFILEPICT
+            | CF_PALETTE
+            | CF_ENHMETAFILE
+            | CF_OWNERDISPLAY
+            | CF_DSPBITMAP
+            | CF_DSPMETAFILEPICT
+            | CF_DSPENHMETAFILE
+    ) || (0x200..=0x3FF).contains(&f)
+}
+
+/// Copy every format on the clipboard. Err when something on it could not
+/// be put back.
+fn backup(_open: &Open) -> Result<Backup, String> {
+    let mut formats = Vec::new();
     let mut f = 0u32;
-    let mut any = false;
     loop {
         // SAFETY: the clipboard is open on this thread.
         f = unsafe { EnumClipboardFormats(f) };
         if f == 0 {
             break;
         }
-        any = true;
-        if ![CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE].contains(&f) {
-            return Err("clipboard đang chứa thứ không phải chữ".into());
+        formats.push(f);
+    }
+    let has_dib = formats.iter().any(|f| *f == CF_DIB || *f == CF_DIBV5);
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for f in formats {
+        if is_gdi(f) {
+            // A bitmap is rebuilt by Windows from the DIB we keep.
+            if f == CF_BITMAP && has_dib || f == CF_PALETTE && has_dib {
+                continue;
+            }
+            return Err("clipboard đang chứa hình hoặc dữ liệu không sao lưu được".into());
+        }
+        // SAFETY: reading a global-memory format while the clipboard is open.
+        unsafe {
+            let Ok(h) = GetClipboardData(f) else { continue };
+            let g = HGLOBAL(h.0);
+            let n = GlobalSize(g);
+            let p = GlobalLock(g) as *const u8;
+            if p.is_null() {
+                continue;
+            }
+            total += n;
+            if total > MAX_BACKUP_BYTES {
+                let _ = GlobalUnlock(g);
+                return Err("clipboard đang chứa dữ liệu quá lớn".into());
+            }
+            let bytes = std::slice::from_raw_parts(p, n).to_vec();
+            let _ = GlobalUnlock(g);
+            out.push((f, bytes));
         }
     }
-    if !any {
-        return Ok(None);
-    }
-    // SAFETY: reading CF_UNICODETEXT while the clipboard is open.
-    unsafe {
-        let h = GetClipboardData(CF_UNICODETEXT).map_err(|e| format!("clipboard: {e}"))?;
-        let g = HGLOBAL(h.0);
-        let p = GlobalLock(g) as *const u16;
-        if p.is_null() {
-            return Err("clipboard: không đọc được".into());
-        }
-        let max = GlobalSize(g) / 2;
-        let mut n = 0;
-        while n < max && *p.add(n) != 0 {
-            n += 1;
-        }
-        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
-        let _ = GlobalUnlock(g);
-        Ok(Some(s))
-    }
+    Ok(out)
 }
 
-fn write_text(_open: &Open, text: Option<&str>) -> Result<(), String> {
+fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
     // SAFETY: the clipboard is open on this thread; the memory handed to
     // SetClipboardData belongs to the system afterwards.
     unsafe {
-        EmptyClipboard().map_err(|e| format!("clipboard: {e}"))?;
-        let Some(text) = text else { return Ok(()) };
-        let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let g = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2).map_err(|e| format!("clipboard: {e}"))?;
-        let p = GlobalLock(g) as *mut u16;
+        let g = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)).map_err(|e| format!("clipboard: {e}"))?;
+        let p = GlobalLock(g) as *mut u8;
         if p.is_null() {
             return Err("clipboard: không ghi được".into());
         }
-        std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
         let _ = GlobalUnlock(g);
-        SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0))).map_err(|e| format!("clipboard: {e}"))?;
+        SetClipboardData(format, Some(HANDLE(g.0))).map_err(|e| format!("clipboard: {e}"))?;
+    }
+    Ok(())
+}
+
+fn restore(_open: &Open, old: &Backup) {
+    // SAFETY: the clipboard is open on this thread.
+    unsafe {
+        let _ = EmptyClipboard();
+    }
+    for (f, bytes) in old {
+        let _ = put(*f, bytes);
+    }
+}
+
+fn write_text(_open: &Open, text: &str) -> Result<(), String> {
+    // SAFETY: the clipboard is open on this thread.
+    unsafe { EmptyClipboard() }.map_err(|e| format!("clipboard: {e}"))?;
+    let units: Vec<u8> = text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    put(CF_UNICODETEXT, &units)?;
+    // Keep Yui's text out of the clipboard history and cloud clipboard.
+    // SAFETY: registering a well-known format name.
+    let skip = unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };
+    if skip != 0 {
+        let _ = put(skip, &[0]);
     }
     Ok(())
 }
 
 /// Paste `text` with Ctrl+V into the focused window, then restore the
 /// clipboard. `Ok(false)`: the clipboard could not be borrowed and nothing
-/// was pasted, so type the text instead.
+/// was pasted.
 pub fn paste(text: &str) -> Result<bool, String> {
     let old = {
         let Ok(open) = Open::new() else { return Ok(false) };
-        let Ok(old) = read_text_only(&open) else {
+        let Ok(old) = backup(&open) else {
             return Ok(false);
         };
-        if write_text(&open, Some(text)).is_err() {
+        if write_text(&open, text).is_err() {
+            restore(&open, &old);
             return Ok(false);
         }
         old
@@ -126,7 +191,7 @@ pub fn paste(text: &str) -> Result<bool, String> {
     // Let the app read the clipboard before it is put back.
     std::thread::sleep(Duration::from_millis(200));
     if let Ok(open) = Open::new() {
-        let _ = write_text(&open, old.as_deref());
+        restore(&open, &old);
     }
     r.map(|_| true)
 }

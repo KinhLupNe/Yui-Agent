@@ -19,6 +19,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: clippy, rustfmt
       - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path apps/yui-bar/Cargo.toml -- --check
       - run: cargo test -p yui-core
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo check --workspace --target x86_64-pc-windows-msvc
@@ -36,10 +37,16 @@ jobs:
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: target/release/yui.exe check examples/notepad-demo.yui
+      - name: Build the command bar
+        run: |
+          cargo clippy --manifest-path apps/yui-bar/Cargo.toml --release -- -D warnings
+          cargo build --manifest-path apps/yui-bar/Cargo.toml --release
       - uses: actions/upload-artifact@v4
         with:
           name: yui-windows-x64
-          path: target/release/yui.exe
+          path: |
+            target/release/yui.exe
+            apps/yui-bar/target/release/yui-bar.exe
       # Informational: the runner's desktop session may refuse input.
       - name: Smoke test on Notepad
         continue-on-error: true

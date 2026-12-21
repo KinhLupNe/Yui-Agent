@@ -20,6 +20,8 @@ pub mod mover;
 #[cfg(windows)]
 pub mod overlay;
 #[cfg(windows)]
+pub mod shell;
+#[cfg(windows)]
 pub mod state;
 #[cfg(windows)]
 pub mod uia;

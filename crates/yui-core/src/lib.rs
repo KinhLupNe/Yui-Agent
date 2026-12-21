@@ -2,13 +2,17 @@
 //! of it is tested on any OS (`cargo test -p yui-core`). The Windows crate
 //! (`yui-win`) only turns these decisions into system calls.
 
+pub mod apps;
 pub mod art;
 pub mod command;
 pub mod coords;
+pub mod fastpath;
+pub mod gate;
 pub mod held;
 pub mod keys;
 pub mod log;
 pub mod motion;
+pub mod stream;
 pub mod table;
 pub mod typing;
 pub mod verify;

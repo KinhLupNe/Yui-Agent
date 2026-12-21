@@ -186,8 +186,13 @@ fn make_window(title: PCWSTR) -> Option<HWND> {
 }
 
 /// The pill for one scale: background plus GDI-rendered text as a mask.
-fn render_pill(scale: f64) -> Option<Surface> {
-    let text: Vec<u16> = PILL_TEXT.encode_utf16().collect();
+fn render_pill(scale: f64, pill: &state::Pill) -> Option<Surface> {
+    let text: Vec<u16> = pill.text.as_deref().unwrap_or(PILL_TEXT).encode_utf16().collect();
+    let dot = match pill.kind {
+        state::PillKind::Info => art::ACCENT,
+        state::PillKind::Confirm => art::AMBER,
+        state::PillKind::Block => art::RED,
+    };
     let font_px = (14.0 * scale).round() as i32;
     let h = (34.0 * scale).round() as usize;
     // SAFETY: a scratch DC to measure and draw text; released below.
@@ -235,7 +240,7 @@ fn render_pill(scale: f64) -> Option<Surface> {
         let mask: Vec<u8> = mask_s.pixels().iter().map(|p| ((p >> 8) & 0xFF) as u8).collect();
         drop(mask_s);
 
-        let mut canvas = art::draw_pill(w, h);
+        let mut canvas = art::draw_pill(w, h, dot);
         canvas.text_mask(&mask, WHITE);
         let mut out = Surface::new(w, h)?;
         out.put(&canvas);
@@ -282,7 +287,7 @@ fn run() {
     let mut desk: Desktop = desktop::desktop();
     let mut desk_at = Instant::now();
     let mut surface: Option<Surface> = None;
-    let mut pill: Option<(f64, Surface)> = None;
+    let mut pill: Option<(f64, u64, Surface)> = None;
     let mut pill_at: Option<(i32, i32)> = None;
     let mut topmost_at = Instant::now();
 
@@ -335,11 +340,15 @@ fn run() {
         }
 
         // The pill sits at the top centre of the monitor with the pointer.
-        if pill.as_ref().is_none_or(|(s, _)| (*s - scale).abs() > 0.01) {
-            pill = render_pill(scale).map(|s| (scale, s));
+        let wanted = state::pill();
+        if pill
+            .as_ref()
+            .is_none_or(|(s, v, _)| (*s - scale).abs() > 0.01 || *v != wanted.version)
+        {
+            pill = render_pill(scale, &wanted).map(|s| (scale, wanted.version, s));
             pill_at = None;
         }
-        if let (Some((_, ps)), Some(m)) = (pill.as_ref(), desk.nearest(pos.0, pos.1)) {
+        if let (Some((_, _, ps)), Some(m)) = (pill.as_ref(), desk.nearest(pos.0, pos.1)) {
             let at = (
                 m.rect.x + (m.rect.w - ps.w as i32) / 2,
                 m.rect.y + (24.0 * scale) as i32,

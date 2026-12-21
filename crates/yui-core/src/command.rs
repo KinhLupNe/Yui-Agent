@@ -82,6 +82,22 @@ pub enum Command {
     Wait {
         ms: u32,
     },
+    /// Open an app, a URL or a folder (ShellExecute, design 4.1 step A).
+    Open {
+        what: String,
+    },
+    /// Say something to the user (printed now, spoken in phase 4).
+    Say {
+        text: String,
+    },
+    /// The task is done; a short summary.
+    Done {
+        summary: String,
+    },
+    /// Ask the user to approve what comes next (the approval pill).
+    Confirm {
+        what: String,
+    },
 }
 
 impl Command {
@@ -97,12 +113,72 @@ impl Command {
             Command::Type { .. } => "type",
             Command::Press { .. } => "press",
             Command::Wait { .. } => "wait",
+            Command::Open { .. } => "open",
+            Command::Say { .. } => "say",
+            Command::Done { .. } => "done",
+            Command::Confirm { .. } => "confirm",
         }
     }
 
     /// Whether the command changes the app (and so is verified afterwards).
     pub fn has_effect(&self) -> bool {
-        !matches!(self, Command::Move { .. } | Command::Wait { .. } | Command::Down { .. })
+        !matches!(
+            self,
+            Command::Move { .. }
+                | Command::Wait { .. }
+                | Command::Down { .. }
+                | Command::Say { .. }
+                | Command::Done { .. }
+                | Command::Confirm { .. }
+        )
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\t', "\\t")
+    )
+}
+
+fn button_word(b: Button) -> &'static str {
+    match b {
+        Button::Left => "",
+        Button::Right => " right",
+        Button::Middle => " middle",
+    }
+}
+
+/// Back to the grammar: `parse_line(&cmd.to_string()) == cmd`.
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Command::Click { target, button, double } => {
+                write!(f, "click")?;
+                if let Some(t) = target {
+                    write!(f, " {t}")?;
+                }
+                write!(f, "{}{}", button_word(*button), if *double { " double" } else { "" })
+            }
+            Command::Move { target } => write!(f, "move {target}"),
+            Command::Down { button } => write!(f, "down{}", button_word(*button)),
+            Command::Up { button } => write!(f, "up{}", button_word(*button)),
+            Command::Drag { from, to } => write!(f, "drag {from} {to}"),
+            Command::Scroll { target, notches } => match target {
+                Some(t) => write!(f, "scroll {t} {notches}"),
+                None => write!(f, "scroll {notches}"),
+            },
+            Command::Type { target, text } => match target {
+                Some(n) => write!(f, "type #{n} {}", quote(text)),
+                None => write!(f, "type {}", quote(text)),
+            },
+            Command::Press { chord } => write!(f, "press {chord}"),
+            Command::Wait { ms } => write!(f, "wait {ms}"),
+            Command::Open { what } => write!(f, "open {}", quote(what)),
+            Command::Say { text } => write!(f, "say {}", quote(text)),
+            Command::Done { summary } => write!(f, "done {}", quote(summary)),
+            Command::Confirm { what } => write!(f, "confirm {}", quote(what)),
+        }
     }
 }
 
@@ -245,8 +321,27 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             }
             Command::Wait { ms: ms as u32 }
         }
-        "open" | "say" | "done" | "point" | "confirm" => {
-            return Err(format!("lệnh {verb} thuộc giai đoạn sau, giai đoạn 1 chưa chạy"));
+        "open" => {
+            let what = a.string("open")?;
+            if what.trim().is_empty() {
+                return Err("open: thiếu tên app, địa chỉ web hoặc thư mục".into());
+            }
+            if what.contains(['\n', '\r']) {
+                return Err("open: chỉ một dòng".into());
+            }
+            Command::Open {
+                what: what.trim().to_string(),
+            }
+        }
+        "say" => Command::Say { text: a.string("say")? },
+        "done" => Command::Done {
+            summary: a.string("done")?,
+        },
+        "confirm" => Command::Confirm {
+            what: a.string("confirm")?,
+        },
+        "point" => {
+            return Err("lệnh point (định vị bằng ảnh) thuộc giai đoạn 3, chưa chạy".into());
         }
         _ => return Err(format!("không biết lệnh \"{verb}\"")),
     };
@@ -342,7 +437,12 @@ fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
                         Some('n') | Some('r') => {
                             return Err("type: chỉ gõ một dòng; muốn xuống dòng hãy dùng lệnh press Enter riêng".into());
                         }
-                        Some(o) => return Err(format!("chuỗi có \\{o} không hợp lệ (chỉ \\\" \\\\ \\t)")),
+                        // Any other backslash stays as written: Windows paths
+                        // like "C:\Users\An" need no escaping.
+                        Some(o) => {
+                            s.push('\\');
+                            s.push(o);
+                        }
                         None => return Err("chuỗi chưa đóng ngoặc kép".into()),
                     },
                     c => s.push(c),
@@ -551,6 +651,26 @@ mod tests {
         );
         assert!(matches!(ok("press Ctrl+L"), Command::Press { .. }));
         assert_eq!(ok("wait 500"), Command::Wait { ms: 500 });
+        assert_eq!(ok("open \"Chrome\""), Command::Open { what: "Chrome".into() });
+        assert_eq!(
+            ok("say \"Đang mở\""),
+            Command::Say {
+                text: "Đang mở".into()
+            }
+        );
+        assert_eq!(
+            ok("done \"Đã lưu\""),
+            Command::Done {
+                summary: "Đã lưu".into()
+            }
+        );
+        assert_eq!(
+            ok("confirm \"Gửi email\""),
+            Command::Confirm {
+                what: "Gửi email".into()
+            }
+        );
+        assert!(!ok("say \"x\"").has_effect() && ok("open \"x\"").has_effect());
     }
 
     #[test]
@@ -564,7 +684,12 @@ mod tests {
         assert!(bad("type #2").contains("chuỗi"));
         assert!(bad(r#"type "unterminated"#).contains("chưa đóng"));
         assert!(bad(r#"type "a"b"#).contains("khoảng trắng"));
-        assert!(bad(r#"type "\q""#).contains("không hợp lệ"));
+        assert_eq!(
+            ok(r#"open "C:\Users\An""#),
+            Command::Open {
+                what: r"C:\Users\An".into()
+            }
+        );
     }
 
     #[test]
@@ -581,7 +706,9 @@ mod tests {
         assert!(bad("press").contains("thiếu phím"));
         assert!(bad("press Win+L").contains("Win+L"));
         assert!(bad("move #1 #2").contains("thừa"));
-        assert!(bad("open \"Chrome\"").contains("giai đoạn sau"));
+        assert!(bad("point \"nút Gửi\"").contains("giai đoạn 3"));
+        assert!(bad("open").contains("chuỗi"));
+        assert!(bad("open \"  \"").contains("thiếu"));
     }
 
     #[test]
@@ -594,6 +721,34 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].number, 3);
         assert_eq!(lines[1].source, "click #2");
+    }
+
+    #[test]
+    fn display_round_trips() {
+        for l in [
+            "click",
+            "click #3",
+            "click 10,20 right double",
+            "click +5,-5 middle",
+            "move #1",
+            "down right",
+            "up",
+            "drag #1 640,360",
+            "scroll -3",
+            "scroll #2 4",
+            r#"type "nói \"chào\" \\ ok""#,
+            "type #7 \"Hà Nội\"",
+            "press Ctrl+Shift+T",
+            "wait 250",
+            r#"open "C:\\Users\\An""#,
+            "say \"xin chào\"",
+            "done \"xong\"",
+            "confirm \"gửi\"",
+        ] {
+            let c = ok(l);
+            assert_eq!(ok(&c.to_string()), c, "{l} -> {c}");
+        }
+        assert_eq!(ok("click #3 right").to_string(), "click #3 right");
     }
 
     #[test]
