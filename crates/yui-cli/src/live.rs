@@ -447,6 +447,30 @@ impl Hands {
         if h == 0 || not_a_target(w) || !focus::exists(w) {
             return Err("chưa có cửa sổ đích".into());
         }
+        self.aim_at(w)
+    }
+
+    /// Something to look through, whatever is in front: the target, else
+    /// the window in front, else the taskbar. Looking, drawing and
+    /// inspecting work on the whole screen and need no app window.
+    fn ensure_eyes(&mut self) {
+        if self.s.is_some() {
+            return;
+        }
+        if self.aim(self.target).is_ok() {
+            return;
+        }
+        let fg = focus::foreground();
+        if !fg.is_null() && !own_window(fg) && self.aim_at(fg).is_ok() {
+            return;
+        }
+        if let Some(t) = focus::shell_window() {
+            let _ = self.aim_at(t);
+        }
+    }
+
+    fn aim_at(&mut self, w: Win) -> Result<(), String> {
+        let h = w.0;
         match &mut self.s {
             Some(s) if s.target == w => s.refresh()?,
             Some(s) => s.retarget(w)?,
@@ -508,16 +532,32 @@ impl Hands {
             );
             return Ok(p.clone());
         }
-        // Pass 1: the whole screen, a box in Gemini's own 0-1000 space.
-        // Pass 1 on a smaller picture: fewer bytes and image tokens, and
-        // pass 2 fixes the aim anyway.
-        let whole = Crop {
+        // Pass 1: a box in Gemini's own 0-1000 space, at full resolution
+        // (a shrunk screen lost small icons). When the request names the
+        // taskbar, only the taskbar is shown: the place word narrows the
+        // search, as button_plan 8 splits thing and place.
+        let region = s.frame.region;
+        let strip = taskbar_words(&key).then(focus::taskbar_rect).flatten().and_then(|r| {
+            let x0 = (r.x - region.x).clamp(0, fw as i32) as u32;
+            let y0 = (r.y - region.y).clamp(0, fh as i32) as u32;
+            let x1 = (r.x + r.w - region.x).clamp(0, fw as i32) as u32;
+            let y1 = (r.y + r.h - region.y).clamp(0, fh as i32) as u32;
+            (x1 > x0 + 16 && y1 > y0 + 8).then_some(Crop {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+                zoom: 1.0,
+            })
+        });
+        let narrowed = strip.is_some();
+        let whole = strip.unwrap_or(Crop {
             x: 0,
             y: 0,
             w: fw,
             h: fh,
-            zoom: (1280.0 / fw.max(fh) as f64).min(1.0),
-        };
+            zoom: 1.0,
+        });
         let not_found = || format!("không thấy \"{desc}\" trên màn hình");
         let t0 = Instant::now();
         trace::hop(
@@ -535,7 +575,11 @@ impl Hands {
         trace::hop(
             L::Hands,
             L::Hands,
-            "lượt 1 (cả màn hình): thấy",
+            if narrowed {
+                "lượt 1 (chỉ thanh taskbar): thấy"
+            } else {
+                "lượt 1 (cả màn hình): thấy"
+            },
             Some(t0.elapsed().as_secs_f64() * 1000.0),
             None,
             &format!("hộp {},{} → {},{} (px màn hình)", b.0, b.1, b.2, b.3),
@@ -556,31 +600,36 @@ impl Hands {
         let t1 = Instant::now();
         // The close look only sharpens the aim: at most PASS2_WAIT, then
         // pass 1's box stands.
-        let b = match locate_in(&self.brain, desc, f, &near, Some(Instant::now() + PASS2_WAIT)) {
-            Ok(Some(b2)) => {
-                trace::hop(
-                    L::Hands,
-                    L::Hands,
-                    "lượt 2 (soi gần): thấy",
-                    Some(t1.elapsed().as_secs_f64() * 1000.0),
-                    None,
-                    &format!(
-                        "vùng soi {},{} {}x{} phóng {:.1}x; hộp {},{} → {},{}",
-                        near.x, near.y, near.w, near.h, near.zoom, b2.0, b2.1, b2.2, b2.3
-                    ),
-                );
-                b2
-            }
-            other => {
-                trace::hop(
-                    L::Hands,
-                    L::Hands,
-                    "lượt 2 (soi gần): không thấy, giữ kết quả lượt 1",
-                    Some(t1.elapsed().as_secs_f64() * 1000.0),
-                    None,
-                    &format!("{:?}", other.err()),
-                );
-                b
+        let b = if narrowed {
+            // The taskbar strip is already a close look.
+            b
+        } else {
+            match locate_in(&self.brain, desc, f, &near, Some(Instant::now() + PASS2_WAIT)) {
+                Ok(Some(b2)) => {
+                    trace::hop(
+                        L::Hands,
+                        L::Hands,
+                        "lượt 2 (soi gần): thấy",
+                        Some(t1.elapsed().as_secs_f64() * 1000.0),
+                        None,
+                        &format!(
+                            "vùng soi {},{} {}x{} phóng {:.1}x; hộp {},{} → {},{}",
+                            near.x, near.y, near.w, near.h, near.zoom, b2.0, b2.1, b2.2, b2.3
+                        ),
+                    );
+                    b2
+                }
+                other => {
+                    trace::hop(
+                        L::Hands,
+                        L::Hands,
+                        "lượt 2 (soi gần): không thấy, giữ kết quả lượt 1",
+                        Some(t1.elapsed().as_secs_f64() * 1000.0),
+                        None,
+                        &format!("{:?}", other.err()),
+                    );
+                    b
+                }
             }
         };
         // The pixels say where the thing really starts and ends (the
@@ -859,9 +908,7 @@ impl Hands {
 
     fn act(&mut self, text: &str, draw: bool) -> (String, bool, Option<Vec<u8>>) {
         self.follow_front();
-        if self.s.is_none() {
-            let _ = self.aim(self.target);
-        }
+        self.ensure_eyes();
         if self.s.is_none() {
             return ("lỗi: chưa có cửa sổ nào để làm việc".into(), false, None);
         }
@@ -1060,9 +1107,7 @@ impl Hands {
     /// Board lines from the model, in picture pixels, as physical pixels
     /// for the bar (which owns the board and knows where it is).
     fn board(&mut self, text: &str) -> (String, bool) {
-        if self.s.is_none() {
-            let _ = self.aim(self.target);
-        }
+        self.ensure_eyes();
         let Some(s) = self.s.as_ref() else {
             return ("lỗi: chưa thấy màn hình".into(), false);
         };
@@ -1215,20 +1260,29 @@ fn hands(
                 let (r, ok, img) = h.act(&lines, draw);
                 done(id, &name, (r, ok), img)
             }
-            Job::Find { id, target } => done(id, "find", h.find(&target), None),
+            Job::Find { id, target } => {
+                h.ensure_eyes();
+                done(id, "find", h.find(&target), None)
+            }
             Job::Board { id, lines } => done(id, "board", h.board(&lines), None),
-            Job::Check { id, question } => done(id, "check", h.check(&question), None),
-            Job::Inspect { id, x, y, w, h: hh } => match h.inspect(x, y, w, hh) {
-                Ok((note, jpeg)) => FromHands::Done {
-                    id,
-                    name: "inspect".into(),
-                    result: note,
-                    ok: true,
-                    image: None,
-                    crop: Some(jpeg),
-                },
-                Err(e) => done(id, "inspect", (format!("lỗi: {e}"), false), None),
-            },
+            Job::Check { id, question } => {
+                h.ensure_eyes();
+                done(id, "check", h.check(&question), None)
+            }
+            Job::Inspect { id, x, y, w, h: hh } => {
+                h.ensure_eyes();
+                match h.inspect(x, y, w, hh) {
+                    Ok((note, jpeg)) => FromHands::Done {
+                        id,
+                        name: "inspect".into(),
+                        result: note,
+                        ok: true,
+                        image: None,
+                        crop: Some(jpeg),
+                    },
+                    Err(e) => done(id, "inspect", (format!("lỗi: {e}"), false), None),
+                }
+            }
         };
         if h.tx.send(msg).is_err() {
             return;
@@ -2742,6 +2796,13 @@ fn board_note(j: &str) -> String {
 
 /// Whether `pid` is a running Yui (a PID reused by another program does
 /// not count).
+/// Whether a description puts the thing on the taskbar.
+fn taskbar_words(desc: &str) -> bool {
+    ["taskbar", "task bar", "thanh tác vụ", "thanh taskbar", "khay hệ thống"]
+        .iter()
+        .any(|w| desc.contains(w))
+}
+
 fn yui_alive(pid: u32) -> bool {
     focus::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("yui.exe"))
 }

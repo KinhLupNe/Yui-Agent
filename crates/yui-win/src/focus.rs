@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
+    BringWindowToTop, EnumWindows, FindWindowW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_NULL, WindowFromPoint,
@@ -187,6 +187,26 @@ const TERMINAL_CLASSES: [&str; 3] = [
 /// A window's class name.
 /// The taskbar, the tray and its overflow flyout, and menus: never a
 /// window to work on (they come to the front when the tray menu opens).
+/// The main taskbar's rectangle (physical pixels), if it is showing.
+pub fn taskbar_rect() -> Option<Rect> {
+    // SAFETY: a class name lookup; no window is touched.
+    let h = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.ok()?;
+    let w = Win::from(h);
+    if !visible(w) {
+        return None;
+    }
+    let r = window_rect(w);
+    (r.w > 0 && r.h > 0).then_some(r)
+}
+
+/// A window to look at the screen through when nothing else is open in
+/// front: the taskbar (always there).
+pub fn shell_window() -> Option<Win> {
+    // SAFETY: a class name lookup.
+    let h = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.ok()?;
+    Some(Win::from(h))
+}
+
 pub fn is_shell_surface(w: Win) -> bool {
     [
         "Shell_TrayWnd",
