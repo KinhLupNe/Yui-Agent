@@ -130,6 +130,13 @@ enum TurnEnd {
 
 fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc::Receiver<String>) -> ExitCode {
     let planner_model = model("YUI_PLANNER_MODEL", gemini::PLANNER_MODEL);
+    // Overloaded or unreachable models are skipped for the next one.
+    let mut planners = vec![planner_model.clone()];
+    for m in gemini::PLANNER_FALLBACKS {
+        if !planners.iter().any(|p| p == m) {
+            planners.push(m.to_string());
+        }
+    }
     let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
 
     // The decider runs while the planner starts.
@@ -335,7 +342,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             }
         };
 
-        let streamed = brain.stream(&planner_model, &r, &mut |text| {
+        let streamed = brain.stream_any(&planners, &r, &mut |text| {
             if state::control() == Control::Stopped {
                 return false;
             }
@@ -350,14 +357,22 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             on_item(item, s, &mut history);
         }
         match &streamed {
-            Ok(t) => s.log_note(
-                Stage::Model,
-                format!(
-                    "planner {planner_model} lượt {turn}: chữ đầu {:.0} ms, tổng {:.0} ms",
-                    t.first_text_ms.unwrap_or(0.0),
-                    t.total_ms
-                ),
-            ),
+            Ok((used, t)) => {
+                if *used != planners[0] {
+                    println!("↪ {} đang bận, đã dùng {used}.", planners[0]);
+                    // Stay on the model that answered for later turns.
+                    planners.retain(|m| m != used);
+                    planners.insert(0, used.clone());
+                }
+                s.log_note(
+                    Stage::Model,
+                    format!(
+                        "planner {used} lượt {turn}: chữ đầu {:.0} ms, tổng {:.0} ms",
+                        t.first_text_ms.unwrap_or(0.0),
+                        t.total_ms
+                    ),
+                )
+            }
             Err(e) => {
                 s.log_note(Stage::Model, format!("planner lỗi: {e}"));
                 if end.is_none() {

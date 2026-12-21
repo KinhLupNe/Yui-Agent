@@ -765,6 +765,12 @@ impl Session {
             if clipboard::paste(text)? {
                 return Ok("dán qua clipboard".into());
             }
+            if self.ime && !text.is_ascii() {
+                // Typing key by key would let the IME mangle the text.
+                return Err(Fail::Error(
+                    "không mượn được clipboard để dán (đang chứa hình hoặc bị app khác giữ), mà gõ từng phím thì bộ gõ tiếng Việt sẽ làm hỏng chữ. Hãy tắt bộ gõ hoặc copy một chữ bất kỳ rồi thử lại".into(),
+                ));
+            }
         }
         let mut latency = focus::latency_ms(window);
         for step in typing::plan(text) {

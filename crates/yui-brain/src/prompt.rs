@@ -25,6 +25,7 @@ TARGETS
 #N is a row of the element table: always prefer it. X,Y are pixels of the screen image (size given below); use them only when no row fits. +dx,-dy moves from the pointer, in physical pixels.
 
 RULES
+- The caret is usually already in the window's main text area. To write there, type directly; to add after existing text, press Ctrl+End first. Clicking inside a document moves the caret into the middle of it, so click a text field only to move focus to a different field.
 - type takes ONE line. For a new line or to submit, write a separate press Enter.
 - Quote text with "..." and escape a quote inside as \". No other escapes except \\ and \t.
 - After a step that changes the screen (opening an app, navigating, submitting), STOP writing. You will get a fresh table and the results, then continue. Do not guess elements that are not in the table yet.

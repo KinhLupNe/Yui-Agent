@@ -17,6 +17,14 @@ pub const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const PLANNER_MODEL: &str = "gemini-3.8-flash";
 /// Decider model: small and fast (override with YUI_DECIDER_MODEL).
 pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
+/// Tried in order when the planner model is overloaded or unreachable.
+pub const PLANNER_FALLBACKS: [&str; 2] = ["gemini-flash-latest", "gemini-3.5-flash-lite"];
+
+/// Statuses worth trying another model for: overloaded, rate limited,
+/// server error, model gone.
+fn retryable(status: u16) -> bool {
+    matches!(status, 404 | 429 | 500 | 502 | 503 | 504)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
@@ -154,12 +162,17 @@ impl Gemini {
         let key = key_from_env().ok_or("chưa có khóa: đặt biến môi trường GEMINI_API_KEY")?;
         let builder = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(Duration::from_secs(8)))
+            // An overloaded model can take many seconds to say so.
+            .timeout_recv_response(Some(Duration::from_secs(15)))
             .timeout_global(Some(Duration::from_secs(120)));
         #[cfg(windows)]
         let builder = builder.tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
+                // Windows builds Google's chain up to a root that ureq's
+                // bundled list lacks; let Windows verify it.
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         );
         Ok(Gemini {
@@ -196,6 +209,52 @@ impl Gemini {
         }
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         Err(format!("Gemini HTTP {status}: {}", error_message(&text)))
+    }
+
+    /// Stream from the first model in `models` that answers. A model that
+    /// is overloaded, rate limited or unreachable before any text arrives
+    /// is skipped for the next. Returns the model that answered.
+    pub fn stream_any(
+        &self,
+        models: &[String],
+        r: &Request,
+        on_text: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(String, Timing), String> {
+        let mut errors = Vec::new();
+        for (i, model) in models.iter().enumerate() {
+            let mut got_text = false;
+            let mut relay = |t: &str| {
+                got_text = true;
+                on_text(t)
+            };
+            match self.stream(model, r, &mut relay) {
+                Ok(t) => return Ok((model.clone(), t)),
+                Err(e) => {
+                    let last = i + 1 == models.len();
+                    if got_text || last || !Self::worth_another(&e) {
+                        if errors.is_empty() {
+                            return Err(e);
+                        }
+                        errors.push(format!("{model}: {e}"));
+                        return Err(errors.join("; "));
+                    }
+                    errors.push(format!("{model}: {e}"));
+                }
+            }
+        }
+        Err(if errors.is_empty() {
+            "chưa chọn model nào".into()
+        } else {
+            errors.join("; ")
+        })
+    }
+
+    fn worth_another(e: &str) -> bool {
+        if let Some(rest) = e.strip_prefix("Gemini HTTP ") {
+            return rest.get(..3).and_then(|c| c.parse().ok()).is_some_and(retryable);
+        }
+        // Transport errors: timeouts, refused or dropped connections.
+        e.starts_with("Gemini: không gọi được")
     }
 
     /// Stream the answer; `on_text` gets each piece and returns false to
@@ -307,6 +366,15 @@ mod tests {
         });
         assert!(plain["generationConfig"].get("thinkingConfig").is_none());
         assert!(plain["generationConfig"].get("responseMimeType").is_none());
+    }
+
+    #[test]
+    fn which_errors_try_another_model() {
+        assert!(Gemini::worth_another("Gemini HTTP 503: overloaded"));
+        assert!(Gemini::worth_another("Gemini HTTP 429: quota"));
+        assert!(Gemini::worth_another("Gemini: không gọi được: timeout"));
+        assert!(!Gemini::worth_another("Gemini HTTP 400: bad request"));
+        assert!(!Gemini::worth_another("Gemini HTTP 403: key"));
     }
 
     #[test]
