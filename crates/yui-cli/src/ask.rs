@@ -292,6 +292,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             note: note.take(),
             has_image: shot.is_some(),
             shapes: s.shapes(),
+            before: args.before.clone(),
         };
         let r = Request {
             system: prompt::PLANNER_SYSTEM.into(),

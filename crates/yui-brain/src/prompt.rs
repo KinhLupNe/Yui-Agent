@@ -79,11 +79,19 @@ pub struct Observation {
     pub has_image: bool,
     /// Shapes Yui has on screen: "@id <shape>".
     pub shapes: Vec<String>,
+    /// The request the user talked over to say this one.
+    pub before: Option<String>,
 }
 
 pub fn observation(o: &Observation) -> String {
     let mut s = String::new();
-    s.push_str(&format!("USER REQUEST: {}\n\n", o.request));
+    s.push_str(&format!("USER REQUEST: {}\n", o.request));
+    if let Some(b) = &o.before {
+        s.push_str(&format!(
+            "EARLIER REQUEST (the user cut it off by saying the request above; it may be half done on screen, and the new request may correct it): {b}\n"
+        ));
+    }
+    s.push('\n');
     s.push_str(&format!(
         "FOREGROUND WINDOW: \"{}\" ({})\nSCREEN IMAGE: {}x{} pixels",
         o.window_title, o.exe, o.image.0, o.image.1
@@ -233,10 +241,13 @@ mod tests {
             note: None,
             has_image: true,
             shapes: vec!["@1 box #1".into()],
+            before: Some("mở Edge".into()),
         };
         let s = observation(&o);
         for want in [
             "mở Notepad",
+            "EARLIER REQUEST",
+            "mở Edge",
             "1280x720",
             "pointer at 10,20",
             "#1 button",

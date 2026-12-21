@@ -2,4 +2,5 @@
 //! the Gemini adapter. Turning answers into actions is `yui-cli`'s `ask`.
 
 pub mod gemini;
+pub mod live;
 pub mod prompt;

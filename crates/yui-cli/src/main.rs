@@ -12,6 +12,8 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 mod ask;
+#[cfg(windows)]
+mod listen;
 
 const HELP: &str = "\
 yui: tay, não và mắt của Yui (giai đoạn 3)
@@ -24,6 +26,7 @@ Cách dùng:
   yui check <file>     chỉ kiểm tra cú pháp file lệnh (chạy được trên mọi hệ điều hành)
   yui pos              in vị trí chuột hiện tại
   yui shot [file.jpg]  chụp màn hình có cửa sổ đích như ảnh gửi cho model (mặc định yui-shot.jpg)
+  yui listen [f.wav]   thử micro: nói một câu, Yui in ra chữ nghe được (--keep để nghe tiếp)
 
 Tùy chọn:
   --target <tên>       cửa sổ đích: một phần tiêu đề hoặc tên exe (notepad, chrome.exe)
@@ -36,6 +39,9 @@ Tùy chọn:
   --no-log             không ghi log
   --json               (yui table) in JSON
   --max-turns <n>      (yui ask) số lượt hỏi model tối đa (mặc định 8)
+  --before \"<yêu cầu>\"  (yui ask) yêu cầu trước vừa bị người dùng nói chen ngang
+  --keep               (yui listen) nghe tiếp sau mỗi câu
+  --bar                (yui listen) chế độ cho thanh lệnh: giao thức dòng, nhận on/off trên stdin
 
 Lệnh trong file:
   click [#N | X,Y | +dx,-dy] [right|middle] [double]
@@ -65,6 +71,9 @@ struct Args {
     no_log: bool,
     json: bool,
     max_turns: Option<usize>,
+    before: Option<String>,
+    keep: bool,
+    bar: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -89,6 +98,9 @@ fn parse_args() -> Result<Args, String> {
             "--no-verify" => a.no_verify = true,
             "--no-log" => a.no_log = true,
             "--json" => a.json = true,
+            "--keep" => a.keep = true,
+            "--bar" => a.bar = true,
+            "--before" => a.before = Some(val("--before")?),
             "--max-turns" => {
                 let v = val("--max-turns")?;
                 a.max_turns = Some(v.parse().map_err(|_| format!("--max-turns: \"{v}\" không phải số"))?);
@@ -154,6 +166,10 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        #[cfg(windows)]
+        "listen" => listen::main(&args),
+        #[cfg(not(windows))]
+        "listen" => platform::main(&args),
         "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),
         other => {
             eprintln!("không biết lệnh \"{other}\"\n\n{HELP}");

@@ -20,11 +20,15 @@ pub mod input;
 #[cfg(windows)]
 pub mod layer1;
 #[cfg(windows)]
+pub mod mic;
+#[cfg(windows)]
 pub mod mover;
 #[cfg(windows)]
 pub mod overlay;
 #[cfg(windows)]
 pub mod shell;
+#[cfg(windows)]
+pub mod signal;
 #[cfg(windows)]
 pub mod state;
 #[cfg(windows)]

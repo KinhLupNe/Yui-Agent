@@ -45,6 +45,7 @@ pub fn init() -> Result<(), String> {
     desktop::init_dpi();
     uia::init_com()?;
     install_guards();
+    crate::signal::watch_stop();
     hook::start()?;
     overlay::start()?;
     Ok(())
