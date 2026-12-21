@@ -608,7 +608,7 @@ pub const VERBS: [&str; 10] = [
 ];
 
 /// How fast a caption is typed out, characters a second.
-pub const CAPTION_CPS: f64 = 60.0;
+pub const CAPTION_CPS: f64 = 35.0;
 
 /// How long a caption of `text` stays, typing included (ms).
 pub fn caption_ttl(text: &str) -> f64 {
@@ -788,6 +788,99 @@ pub trait Surface {
     fn element(&self, n: u32) -> Option<(f64, f64, f64, f64)>;
     /// Text rendered white on black, `px` tall.
     fn text(&mut self, s: &str, px: f64, bold: bool) -> Mask;
+    /// What is on screen under the canvas rectangle (x, y, w, h), already
+    /// blurred, for frosted glass. None when the screen is not seen.
+    fn backdrop(&mut self, _rect: (f64, f64, f64, f64)) -> Option<Backdrop> {
+        None
+    }
+}
+
+/// A blurred picture of the screen under a glass panel, stretched over it.
+#[derive(Debug, Clone, Default)]
+pub struct Backdrop {
+    pub w: usize,
+    pub h: usize,
+    /// RGB 0..1, row by row.
+    pub px: Vec<[f32; 3]>,
+}
+
+impl Backdrop {
+    /// Bilinear sample at (u, v) in 0..1.
+    pub fn sample(&self, u: f64, v: f64) -> [f32; 3] {
+        if self.w == 0 || self.h == 0 {
+            return [0.1, 0.1, 0.12];
+        }
+        let fx = (u.clamp(0.0, 1.0) * (self.w - 1) as f64) as f32;
+        let fy = (v.clamp(0.0, 1.0) * (self.h - 1) as f64) as f32;
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let p = |x: usize, y: usize| self.px[y * self.w + x];
+        let mut out = [0.0; 3];
+        for (i, o) in out.iter_mut().enumerate() {
+            let a = p(x0, y0)[i] * (1.0 - tx) + p(x1, y0)[i] * tx;
+            let b = p(x0, y1)[i] * (1.0 - tx) + p(x1, y1)[i] * tx;
+            *o = a * (1.0 - ty) + b * ty;
+        }
+        out
+    }
+
+    /// Blur an RGB crop (`w` x `h`, 3 bytes a pixel): shrink by `step`,
+    /// then three box passes of radius 2 each way (close to a gaussian).
+    pub fn blurred(rgb: &[u8], w: usize, h: usize, step: usize) -> Backdrop {
+        let step = step.max(1);
+        let (bw, bh) = (w.div_ceil(step).max(1), h.div_ceil(step).max(1));
+        let mut px = vec![[0.0f32; 3]; bw * bh];
+        for by in 0..bh {
+            for bx in 0..bw {
+                let mut acc = [0.0f32; 3];
+                let mut n = 0.0;
+                for y in by * step..((by + 1) * step).min(h) {
+                    for x in bx * step..((bx + 1) * step).min(w) {
+                        let i = (y * w + x) * 3;
+                        if i + 2 < rgb.len() {
+                            for (c, a) in acc.iter_mut().enumerate() {
+                                *a += rgb[i + c] as f32 / 255.0;
+                            }
+                            n += 1.0;
+                        }
+                    }
+                }
+                if n > 0.0 {
+                    px[by * bw + bx] = acc.map(|a| a / n);
+                }
+            }
+        }
+        let mut b = Backdrop { w: bw, h: bh, px };
+        for _ in 0..3 {
+            b.box_pass(2, true);
+            b.box_pass(2, false);
+        }
+        b
+    }
+
+    fn box_pass(&mut self, r: usize, horizontal: bool) {
+        let (w, h) = (self.w, self.h);
+        let src = self.px.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0.0f32; 3];
+                for d in 0..=2 * r {
+                    let (sx, sy) = if horizontal {
+                        ((x + d).saturating_sub(r).min(w - 1), y)
+                    } else {
+                        (x, (y + d).saturating_sub(r).min(h - 1))
+                    };
+                    let p = src[sy * w + sx];
+                    for (a, v) in acc.iter_mut().zip(p) {
+                        *a += v;
+                    }
+                }
+                let n = (2 * r + 1) as f32;
+                self.px[y * w + x] = acc.map(|a| a / n);
+            }
+        }
+    }
 }
 
 /// A rounded rectangle outline; `rect` is (x, y, w, h).
@@ -1072,7 +1165,16 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
 
 /// Draw the whole scene at `now_ms`.
 pub fn render(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64) {
-    for p in scene.shapes() {
+    // Panels and text underneath, marks (boxes, arrows, labels) above them,
+    // the caption on top.
+    let layer = |sh: &Shape| match sh {
+        Shape::Platter { .. } | Shape::Card { .. } | Shape::Text { .. } => 0,
+        Shape::Caption { .. } => 2,
+        _ => 1,
+    };
+    let mut order: Vec<&Placed> = scene.shapes().iter().collect();
+    order.sort_by_key(|p| layer(&p.shape));
+    for p in order {
         let a = opacity(p, now_ms);
         if a <= 0.0 {
             continue;
@@ -1129,8 +1231,19 @@ fn text_block(
         let m = s.text(l, px, bold);
         let ly = y + i as f64 * lh;
         if shadow > 0.0 {
-            let sh = Rgba::rgb(0, 0, 0, 0.45 * shadow);
-            for (dx, dy) in [(0.0, 1.5), (1.0, 1.0), (-1.0, 1.0), (0.0, 2.5)] {
+            // A dark outline all round, then a drop: reads on light windows.
+            let sh = Rgba::rgb(0, 0, 0, 0.5 * shadow);
+            for (dx, dy) in [
+                (-1.2, 0.0),
+                (1.2, 0.0),
+                (0.0, -1.2),
+                (0.0, 1.2),
+                (-1.0, -1.0),
+                (1.0, -1.0),
+                (-1.0, 1.0),
+                (1.0, 1.0),
+                (0.0, 2.5),
+            ] {
                 blit_mask(c, &m, x + dx * k, ly + dy * k, sh);
             }
         }
@@ -1140,29 +1253,55 @@ fn text_block(
     (w, lh * lines.len() as f64)
 }
 
-/// A frosted glass panel at (x, y, w, h), canvas pixels.
-fn glass(c: &mut Canvas, s: &dyn Surface, (x, y, w, h): (f64, f64, f64, f64), tint: Option<Rgba>, alpha: f32) {
+/// A frosted glass panel at (x, y, w, h), canvas pixels: the screen
+/// under it blurred and darkened, so text on it reads on any background.
+fn glass(c: &mut Canvas, s: &mut dyn Surface, (x, y, w, h): (f64, f64, f64, f64), tint: Option<Rgba>, alpha: f32) {
     let k = s.scale();
     let r = (14.0 * k).min(h / 2.0);
-    // A soft shadow, the body, a lighter top half, a hairline border.
+    // A soft shadow under it.
     c.round_rect(
         x - 1.0 * k,
         y + 3.0 * k,
         w + 2.0 * k,
         h,
         r,
-        Rgba::rgb(0, 0, 0, 0.18 * alpha),
+        Rgba::rgb(0, 0, 0, 0.22 * alpha),
     );
-    let base = Rgba::rgb(28, 26, 38, 0.74);
-    let body = tint.map_or(base, |t| Rgba {
-        r: t.r * 0.35 + base.r * 0.65,
-        g: t.g * 0.35 + base.g * 0.65,
-        b: t.b * 0.35 + base.b * 0.65,
-        a: 0.76,
+    let base = Rgba::rgb(24, 22, 34, 1.0);
+    let base = tint.map_or(base, |t| Rgba {
+        r: t.r * 0.3 + base.r * 0.7,
+        g: t.g * 0.3 + base.g * 0.7,
+        b: t.b * 0.3 + base.b * 0.7,
+        a: 1.0,
     });
-    c.round_rect(x, y, w, h, r, body.with_alpha(body.a * alpha));
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+    let sdf = move |px: f64, py: f64| {
+        let qx = (px - cx).abs() - hx;
+        let qy = (py - cy).abs() - hy;
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    let bounds = (x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0);
+    match s.backdrop((x, y, w, h)) {
+        Some(b) => {
+            // Blurred screen pulled towards the dark tint: bright windows
+            // turn a soft grey, dark ones stay dark.
+            let mix = 0.58f32;
+            c.paint_sdf(bounds, sdf, |px, py| {
+                let p = b.sample((px - x) / w, (py - y) / h);
+                Rgba {
+                    r: p[0] * (1.0 - mix) * 0.8 + base.r * mix,
+                    g: p[1] * (1.0 - mix) * 0.8 + base.g * mix,
+                    b: p[2] * (1.0 - mix) * 0.8 + base.b * mix,
+                    a: 0.97 * alpha,
+                }
+            });
+        }
+        None => c.fill_sdf(bounds, base.with_alpha(0.92 * alpha), sdf),
+    }
+    // A lighter top half and a hairline border.
     c.round_rect(x, y, w, (h / 2.0).max(r), r, Rgba::rgb(255, 255, 255, 0.05 * alpha));
-    stroke_rect(c, (x, y, w, h), r, 1.0 * k, Rgba::rgb(255, 255, 255, 0.22 * alpha));
+    stroke_rect(c, (x, y, w, h), r, 1.0 * k, Rgba::rgb(255, 255, 255, 0.24 * alpha));
 }
 
 /// Yui's words at the bottom centre of the screen, the first `shown`
@@ -1176,21 +1315,27 @@ fn render_caption(c: &mut Canvas, s: &mut dyn Surface, text: &str, shown: usize,
     let widths: Vec<f64> = lines.iter().map(|l| s.text(l, px, bold).w as f64).collect();
     let tw = widths.iter().cloned().fold(0.0, f64::max);
     let lh = (px * 1.32).round();
-    let pad = 16.0 * k;
-    let tag = s.text("Yui", 13.0 * k, true);
-    let w = tw.max(tag.w as f64) + 2.0 * pad;
-    let h = lh * lines.len() as f64 + tag.h as f64 + 4.0 * k + 2.0 * pad;
+    let (pad_x, pad_y) = (22.0 * k, 14.0 * k);
+    let tag = s.text("Yui", 14.0 * k, true);
+    let w = tw.max(tag.w as f64 + 14.0 * k) + 2.0 * pad_x;
+    let h = lh * lines.len() as f64 + tag.h as f64 + 4.0 * k + 2.0 * pad_y;
     let x = (c.w as f64 - w) / 2.0;
     // Above the taskbar and the pill.
     let y = c.h as f64 - h - 110.0 * k;
     glass(c, s, (x, y, w, h), None, alpha);
     c.disc(
-        x + pad + 4.0 * k,
-        y + pad + tag.h as f64 / 2.0,
-        4.0 * k,
+        x + pad_x + 4.0 * k,
+        y + pad_y + tag.h as f64 / 2.0,
+        4.5 * k,
         crate::art::ACCENT.with_alpha(alpha),
     );
-    blit_mask(c, &tag, x + pad + 13.0 * k, y + pad, Rgba::rgb(196, 181, 253, alpha));
+    blit_mask(
+        c,
+        &tag,
+        x + pad_x + 14.0 * k,
+        y + pad_y,
+        Rgba::rgb(221, 214, 254, alpha),
+    );
     let mut left = shown;
     let mut part: Vec<String> = Vec::new();
     for l in &lines {
@@ -1205,7 +1350,7 @@ fn render_caption(c: &mut Canvas, s: &mut dyn Surface, text: &str, shown: usize,
         c,
         s,
         &part,
-        (x + pad, y + pad + tag.h as f64 + 4.0 * k),
+        (x + pad_x, y + pad_y + tag.h as f64 + 4.0 * k),
         px,
         bold,
         crate::art::WHITE.with_alpha(alpha),
@@ -1355,6 +1500,24 @@ mod tests {
         assert!(bad("box", "1 2 3 4 title1").contains("cỡ chữ"));
         assert!(bad("platter", "10 10 5 5").contains("2 góc"));
         assert!(bad("text", "1 2 10 \"x\"").contains("tối thiểu"));
+    }
+
+    #[test]
+    fn backdrop_blurs_and_samples() {
+        // Left half black, right half white, 40 x 10.
+        let mut rgb = vec![0u8; 40 * 10 * 3];
+        for y in 0..10 {
+            for x in 20..40 {
+                let i = (y * 40 + x) * 3;
+                rgb[i..i + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+        let b = Backdrop::blurred(&rgb, 40, 10, 2);
+        assert_eq!((b.w, b.h), (20, 5));
+        assert!(b.sample(0.0, 0.5)[0] < 0.05, "far left stays dark");
+        assert!(b.sample(1.0, 0.5)[0] > 0.95, "far right stays light");
+        let mid = b.sample(0.5, 0.5)[0];
+        assert!(mid > 0.2 && mid < 0.8, "the edge is soft: {mid}");
     }
 
     #[test]

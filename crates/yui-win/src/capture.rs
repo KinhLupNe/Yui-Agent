@@ -379,6 +379,11 @@ impl Eyes {
         Some((jpeg, k.at.elapsed()))
     }
 
+    /// The kept frames (for drawing frosted glass over the screen).
+    pub fn frames(&self) -> Arc<Ring<Arc<Rgb>>> {
+        Arc::clone(&self.ring)
+    }
+
     /// Whether the screen changed after `t` (waits up to `timeout`).
     pub fn changed_after(&self, t: Instant, timeout: Duration) -> bool {
         self.ring.wait_change_after(t, timeout).is_some()

@@ -253,6 +253,7 @@ impl Session {
             .desk
             .nearest(self.frame.region.center().0, self.frame.region.center().1)
             .map_or(1.0, |m| m.scale);
+        layer1::set_screen(self.eyes.as_ref().map(|e| e.frames()));
         layer1::set_view(layer1::View {
             frame: self.frame,
             scale,
@@ -359,6 +360,7 @@ impl Session {
     /// Show what Yui says as a caption on the screen.
     pub fn say(&mut self, text: &str) {
         layer1::say(text);
+        self.log_note(Stage::Acted, format!("say {text:?}"));
     }
 
     /// Whether anything of Yui's (drawing or caption) is on screen.

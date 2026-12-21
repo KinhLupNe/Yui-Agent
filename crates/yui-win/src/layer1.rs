@@ -21,7 +21,18 @@ use windows::core::w;
 use crate::overlay::{self, Surface};
 use yui_core::art::Canvas;
 use yui_core::coords::{Frame, Rect};
-use yui_core::draw::{self, Mask, Scene, Shape};
+use yui_core::draw::{self, Backdrop, Mask, Scene, Shape};
+use yui_core::frame::{Rgb, Ring};
+
+type Frames = std::sync::Arc<Ring<std::sync::Arc<Rgb>>>;
+
+/// The eyes' frames of the monitor, for frosted glass.
+static SCREEN: Mutex<Option<Frames>> = Mutex::new(None);
+
+/// Where to look for what is under a glass panel (the eyes' frames).
+pub fn set_screen(frames: Option<Frames>) {
+    *SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = frames;
+}
 
 /// How the image the model saw sits on screen, and where elements are.
 #[derive(Debug, Clone)]
@@ -171,6 +182,32 @@ impl draw::Surface for Target<'_> {
                 r.h as f64,
             )
         })
+    }
+
+    fn backdrop(&mut self, (x, y, w, h): (f64, f64, f64, f64)) -> Option<Backdrop> {
+        let frames = SCREEN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let img = frames.latest()?.frame;
+        let f = &self.view.frame;
+        if img.width != f.width as usize || img.height != f.height as usize {
+            return None;
+        }
+        // Canvas pixels to image pixels.
+        let sx = f.width as f64 / f.region.w.max(1) as f64;
+        let sy = f.height as f64 / f.region.h.max(1) as f64;
+        let ix0 = (((x + self.origin.0 as f64 - f.region.x as f64) * sx).floor().max(0.0)) as usize;
+        let iy0 = (((y + self.origin.1 as f64 - f.region.y as f64) * sy).floor().max(0.0)) as usize;
+        let ix1 = ((((x + w) + self.origin.0 as f64 - f.region.x as f64) * sx).ceil() as usize).min(img.width);
+        let iy1 = ((((y + h) + self.origin.1 as f64 - f.region.y as f64) * sy).ceil() as usize).min(img.height);
+        if ix1 <= ix0 + 1 || iy1 <= iy0 + 1 {
+            return None;
+        }
+        let (cw, ch) = (ix1 - ix0, iy1 - iy0);
+        let mut crop = Vec::with_capacity(cw * ch * 3);
+        for row in iy0..iy1 {
+            let start = (row * img.width + ix0) * 3;
+            crop.extend_from_slice(img.data.get(start..start + cw * 3)?);
+        }
+        Some(Backdrop::blurred(&crop, cw, ch, 2))
     }
 
     fn text(&mut self, s: &str, px: f64, bold: bool) -> Mask {
