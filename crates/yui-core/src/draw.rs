@@ -78,6 +78,8 @@ pub enum Shape {
         k: u32,
         x: i32,
         y: i32,
+        /// `step K #N`: on the element's top-left corner (x, y unused).
+        on: Option<u32>,
         label: Option<String>,
         color: Option<String>,
     },
@@ -149,6 +151,9 @@ impl fmt::Display for Shape {
             Shape::Arrow {
                 x1, y1, x2, y2, label, ..
             } => write!(f, "arrow {x1} {y1} {x2} {y2}{}", opt(label)),
+            Shape::Step {
+                k, on: Some(n), label, ..
+            } => write!(f, "step {k} #{n}{}", opt(label)),
             Shape::Step { k, x, y, label, .. } => write!(f, "step {k} {x} {y}{}", opt(label)),
             Shape::Label { x, y, text, .. } => write!(f, "label {x} {y} {}", quote(text)),
             Shape::Card { x, y, text } => write!(f, "card {x} {y} {}", quote(text)),
@@ -237,8 +242,13 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 if n == 0 {
                     return Err("#N bắt đầu từ #1".into());
                 }
-                if i != 0 {
-                    return Err(format!("{verb}: #N phải đứng đầu"));
+                // step K #N: the number comes first.
+                let at = if verb == "step" { 1 } else { 0 };
+                if i != at {
+                    return Err(format!(
+                        "{verb}: #N phải đứng {}",
+                        if at == 0 { "đầu" } else { "sau số bước" }
+                    ));
                 }
                 element = Some(n);
             }
@@ -296,7 +306,21 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
             };
             Shape::Box { at, label, color }
         }
-        _ if element.is_some() => return Err(format!("{verb}: chỉ box nhận #N")),
+        "step" if element.is_some() => {
+            let v = need(1)?;
+            if !(1..=99).contains(&v[0]) {
+                return Err("step: số bước từ 1 tới 99".into());
+            }
+            Shape::Step {
+                k: v[0] as u32,
+                x: 0,
+                y: 0,
+                on: element,
+                label,
+                color,
+            }
+        }
+        _ if element.is_some() => return Err(format!("{verb}: chỉ box và step nhận #N")),
         "circle" => {
             no_label(&label)?;
             let v = need(3)?;
@@ -344,6 +368,7 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 k: v[0] as u32,
                 x: v[1],
                 y: v[2],
+                on: None,
                 label,
                 color,
             }
@@ -705,8 +730,16 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
                 chip(c, s, l, a.0 + 6.0 * k, a.1 + 6.0 * k, alpha, None);
             }
         }
-        Shape::Step { k: n, x, y, label, .. } => {
-            let (cx, cy) = s.map(*x as f64, *y as f64);
+        Shape::Step {
+            k: n, x, y, on, label, ..
+        } => {
+            let (cx, cy) = match on {
+                Some(e) => match s.element(*e) {
+                    Some((ex, ey, _, _)) => (ex, ey),
+                    None => return,
+                },
+                None => s.map(*x as f64, *y as f64),
+            };
             let r = 13.0 * k;
             c.disc(cx, cy, r + 2.0 * k, crate::art::WHITE.with_alpha(alpha));
             c.disc(cx, cy, r, col);
@@ -820,6 +853,13 @@ mod tests {
         assert!(matches!(
             ok("step", "2 50 60 \"bấm vào đây\" #22c55e"),
             Shape::Step { k: 2, .. }
+        ));
+        assert!(matches!(
+            parse(
+                "step",
+                &[Arg::Word("1".into()), Arg::Word("#7".into()), Arg::Str("File".into())]
+            ),
+            Ok(Shape::Step { k: 1, on: Some(7), .. })
         ));
         assert!(matches!(ok("pen", "10 10 5 0 5 5"), Shape::Pen { ref steps, .. } if steps.len() == 2));
         assert!(matches!(

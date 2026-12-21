@@ -76,10 +76,15 @@ pub fn set_view(view: View) {
 pub fn add(shape: Shape) -> Result<u32, String> {
     start();
     with(|l| {
-        if let Shape::Box {
-            at: draw::Anchor::Element(n),
-            ..
-        } = &shape
+        let on = match &shape {
+            Shape::Box {
+                at: draw::Anchor::Element(n),
+                ..
+            }
+            | Shape::Step { on: Some(n), .. } => Some(n),
+            _ => None,
+        };
+        if let Some(n) = on
             && l.view
                 .as_ref()
                 .is_some_and(|v| !v.elements.iter().any(|(id, _)| id == n))

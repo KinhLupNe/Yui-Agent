@@ -26,7 +26,7 @@ SHOWING (Guide mode: the user's mouse stays put, Yui only shows)
 point #N "label" | point X,Y "label"     Yui's pointer flies there and marks it
 box #N "label" | box X Y W H "label"     frame a target (prefer #N)
 arrow X1 Y1 X2 Y2 "label"                 curved arrow to the second point
-step K X Y "label"                        numbered badge for step K
+step K #N "label" | step K X Y "label"   numbered badge for step K (prefer #N)
 label X Y "text"  |  card X Y "text"      short label / a card with a tip
 circle X Y R  |  line X1 Y1 X2 Y2         basic shapes
 erase @id  |  clear                       remove one shape / all
