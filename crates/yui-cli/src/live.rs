@@ -665,7 +665,8 @@ impl Hands {
         }
         let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
         let n = buttons.len();
-        Some((pick_button(desc, &names).map(|i| buttons.swap_remove(i)), n))
+        let strict = !taskbar_words(&desc.to_lowercase());
+        Some((pick_button(desc, &names, strict).map(|i| buttons.swap_remove(i)), n))
     }
 
     /// The board's paper in picture px, when the board is open and shown.
@@ -748,9 +749,9 @@ impl Hands {
         let key = desc.trim().to_lowercase();
         // The taskbar's own buttons carry their app's name: when the
         // request names one, its box is exact and needs no picture.
-        if taskbar_words(&key)
-            && let Some(p) = self.taskbar_button(desc)
-        {
+        // Without the word "taskbar" only a full match of a button's name
+        // counts ("Start", "Claude"), so a thing in the app is not taken.
+        if let Some(p) = self.taskbar_button(desc) {
             return Ok(p);
         }
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
@@ -3263,7 +3264,10 @@ const PLACE_WORDS: &[&str] = &[
 
 /// The one name among `names` that the request's own words point to
 /// (most of its words in it); none when two tie or nothing matches.
-fn pick_button(desc: &str, names: &[&str]) -> Option<usize> {
+/// `strict` (the request does not say "taskbar"): every word must be in
+/// the name and numbers do not count, so "nút 1" in Calculator never
+/// lands on "Claude - 1 running window".
+fn pick_button(desc: &str, names: &[&str], strict: bool) -> Option<usize> {
     let words = |t: &str| -> Vec<String> {
         t.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
@@ -3274,6 +3278,7 @@ fn pick_button(desc: &str, names: &[&str]) -> Option<usize> {
     let want: Vec<String> = words(desc)
         .into_iter()
         .filter(|w| !PLACE_WORDS.contains(&w.as_str()))
+        .filter(|w| !strict || !w.chars().all(|c| c.is_ascii_digit()))
         .collect();
     if want.is_empty() {
         return None;
@@ -3283,7 +3288,7 @@ fn pick_button(desc: &str, names: &[&str]) -> Option<usize> {
     for (i, n) in names.iter().enumerate() {
         let have = words(n);
         let score = want.iter().filter(|w| have.contains(w)).count();
-        if score == 0 {
+        if score == 0 || (strict && score < want.len()) {
             continue;
         }
         match best {
@@ -3426,18 +3431,27 @@ mod find_tests {
             "Google Chrome",
             "Notification Center",
         ];
-        assert_eq!(pick_button("icon Claude trên taskbar", &names), Some(2));
-        assert_eq!(pick_button("nút Start trên thanh taskbar", &names), Some(0));
-        assert_eq!(pick_button("chrome on the taskbar", &names), Some(3));
-        assert_eq!(pick_button("icon trên taskbar", &names), None);
-        assert_eq!(pick_button("Zalo trên taskbar", &names), None);
+        assert_eq!(pick_button("icon Claude trên taskbar", &names, false), Some(2));
+        assert_eq!(pick_button("nút Start trên thanh taskbar", &names, false), Some(0));
+        assert_eq!(pick_button("chrome on the taskbar", &names, false), Some(3));
+        assert_eq!(pick_button("icon trên taskbar", &names, false), None);
+        assert_eq!(pick_button("Zalo trên taskbar", &names, false), None);
+    }
+
+    #[test]
+    fn without_the_word_taskbar_only_a_full_name_counts() {
+        let names = ["Start", "Search", "Claude - 1 running window", "Google Chrome"];
+        assert_eq!(pick_button("Start", &names, true), Some(0));
+        assert_eq!(pick_button("nút Start", &names, true), Some(0));
+        assert_eq!(pick_button("nút 1", &names, true), None);
+        assert_eq!(pick_button("nút tab mới trong Chrome", &names, true), None);
     }
 
     #[test]
     fn two_equal_matches_are_left_to_the_eyes() {
         let names = ["Claude - 1 running window", "Claude Code"];
-        assert_eq!(pick_button("Claude trên taskbar", &names), None);
-        assert_eq!(pick_button("Claude Code trên taskbar", &names), Some(1));
+        assert_eq!(pick_button("Claude trên taskbar", &names, false), None);
+        assert_eq!(pick_button("Claude Code trên taskbar", &names, false), Some(1));
     }
 
     #[test]
