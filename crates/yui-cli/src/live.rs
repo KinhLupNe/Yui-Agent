@@ -1779,10 +1779,6 @@ pub fn main(args: &Args) -> ExitCode {
             m.set_work(&p.work);
             recovery_note = Some(recovery_text(p));
             recovered = Some(p.snapshot.clone());
-            out.line(
-                'N',
-                "Lần trước Yui bị tắt ngang khi đang làm dở. Nói \"làm tiếp\" để Yui làm tiếp, hoặc nói việc mới.",
-            );
         }
         if let Err(e) = m.claim(me) {
             out.line('N', &format!("bộ nhớ: không nhận được việc: {e}"));
@@ -1889,6 +1885,11 @@ pub fn main(args: &Args) -> ExitCode {
     );
     if let Some(snap) = recovered {
         trace::note(L::Memory, L::Core, "khôi phục sau khi Yui bị tắt ngang", &snap);
+        // Last of the start-up notes, so the bar keeps showing it.
+        out.line(
+            'N',
+            "Lần trước Yui bị tắt ngang khi đang làm dở. Nói \"làm tiếp\" để Yui làm tiếp, hoặc nói việc mới.",
+        );
     }
     // Drawings fade by themselves, as in Freefall: the screen stays clean.
     // The fade time from the settings (0: drawings stay until erased).
@@ -1967,6 +1968,11 @@ pub fn main(args: &Args) -> ExitCode {
     let mut audio_sent = 0usize;
     let mut first_heard = true;
     let mut first_said = true;
+    // The whole of Yui's current turn, and whether it called a tool: a turn
+    // that only says what it will do gets one reminder to do it.
+    let mut turn_said = String::new();
+    let mut called_in_turn = false;
+    let mut nudged = false;
     let mut frames_sent = 0u32;
     let mut vout = Vec::new();
     let mut raw = Vec::new();
@@ -2605,6 +2611,15 @@ pub fn main(args: &Args) -> ExitCode {
                 &call.args.to_string(),
             );
             if jtx.send(job).is_ok() {
+                // If Yui dies now, the next one knows this was under way.
+                if let Some(m) = &mem {
+                    let snap = json!({
+                        "recent": m.recent_talk(8).unwrap_or_default(),
+                        "running_tool": call.name,
+                        "running_args": call.args,
+                    });
+                    let _ = m.snapshot(&snap.to_string());
+                }
                 busy = Some((call, Instant::now(), false));
             }
         }
@@ -2667,6 +2682,7 @@ pub fn main(args: &Args) -> ExitCode {
                         trace::note(L::Live, L::Core, "Yui bắt đầu trả lời", &t);
                     }
                     said.push_str(&t);
+                    turn_said.push_str(&t);
                     out.line('Y', said.trim());
                     // Long answers: show each finished sentence.
                     let s = said.trim_end();
@@ -2688,6 +2704,30 @@ pub fn main(args: &Args) -> ExitCode {
                         said.trim(),
                     );
                     first_said = true;
+                    let promised = !called_in_turn
+                        && matches!(e, AgentEvent::TurnDone)
+                        && busy.is_none()
+                        && queue.is_empty()
+                        && promises_action(&turn_said);
+                    if promised
+                        && !nudged
+                        && let Some(c) = conn.as_mut()
+                    {
+                        nudged = true;
+                        let note = "[Yui] You said what you will do but called no tool, so nothing happened. \
+                                    Do it now with your tools (look first if you need to), or tell the user why you cannot.";
+                        trace::hop(
+                            L::Core,
+                            L::Live,
+                            "nhắc: Yui hứa làm mà chưa gọi tool",
+                            None,
+                            None,
+                            turn_said.trim(),
+                        );
+                        let _ = c.live.send(realtime::text_turn(note, true));
+                    }
+                    turn_said.clear();
+                    called_in_turn = false;
                     if !heard.is_empty() && !speaking {
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
@@ -2701,6 +2741,8 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 AgentEvent::Call(call) => {
                     since = Instant::now();
+                    called_in_turn = true;
+                    nudged = false;
                     trace::hop(
                         L::Live,
                         L::Core,
@@ -3103,6 +3145,28 @@ fn yui_alive(pid: u32) -> bool {
     focus::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("yui.exe"))
 }
 
+/// Whether Yui's words say it is about to do something on the computer
+/// ("Để mình bấm…", "Mình sẽ mở…").
+fn promises_action(said: &str) -> bool {
+    let t = said.to_lowercase();
+    [
+        "để mình",
+        "mình sẽ",
+        "mình làm tiếp",
+        "mình bấm",
+        "mình mở",
+        "mình gõ",
+        "mình khoanh",
+        "mình vẽ",
+        "let me",
+        "i'll",
+        "i will",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+        && !t.trim_end().ends_with('?')
+}
+
 /// What the model is told about work a Yui left when it was killed.
 fn recovery_text(p: &memory::Paused) -> String {
     let when = std::time::SystemTime::now()
@@ -3113,7 +3177,9 @@ fn recovery_text(p: &memory::Paused) -> String {
         "[Yui] RECOVERY: the last Yui was killed {} minutes ago while working; the work is paused. \
          Do not carry it on by yourself. In your first answer tell the user in one short sentence what was left \
          unfinished and ask if they want to continue. If they say continue (\"làm tiếp\"): read plan.md and state.md \
-         with notes, look at the screen first, and go on from the unfinished step; never repeat steps blindly.",
+         with notes, look at the screen first, and go on from the unfinished step; never repeat steps blindly. \
+         Call your tools in that same answer: saying what you will do does nothing. If the snapshot has running_tool, \
+         Yui died while that tool ran: part of it may already have happened, so check the screen before redoing any of it.",
         when / 60
     );
     if let Some(h) = &p.handoff {
