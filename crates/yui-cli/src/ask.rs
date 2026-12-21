@@ -61,7 +61,8 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Recent "busy" marks: (unix secs, model), lines "<secs> <model>".
+/// Busy marks still in force: (skip until, unix secs; model), lines
+/// "<until> <model>".
 fn busy_marks() -> Vec<(u64, String)> {
     let Some(text) = busy_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
         return Vec::new();
@@ -70,18 +71,20 @@ fn busy_marks() -> Vec<(u64, String)> {
     text.lines()
         .filter_map(|l| l.split_once(' '))
         .filter_map(|(t, m)| Some((t.parse::<u64>().ok()?, m.trim().to_string())))
-        .filter(|(t, _)| now.saturating_sub(*t) < BUSY_SECS)
+        .filter(|(t, _)| *t > now)
         .collect()
 }
 
-fn mark_busy(model: &str) {
+/// Skip `model` for `secs` (BUSY_SECS for an overload, the quota's own
+/// "retry in" when it ran out).
+fn mark_busy(model: &str, secs: u64) {
     let Some(p) = busy_path() else { return };
     let mut lines: Vec<String> = busy_marks()
         .into_iter()
         .filter(|(_, m)| m != model)
         .map(|(t, m)| format!("{t} {m}"))
         .collect();
-    lines.push(format!("{} {model}", now_secs()));
+    lines.push(format!("{} {model}", now_secs() + secs));
     let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
     let _ = std::fs::write(p, lines.join("\n"));
 }
@@ -180,7 +183,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
     }
     // Models that were busy a moment ago go last, so they are tried only
     // when nothing else answers.
-    // Among busy ones, the one marked longest ago is tried first.
+    // Among busy ones, the one free soonest is tried first.
     let marks = busy_marks();
     planners.sort_by_key(|m| marks.iter().find(|(_, b)| b == m).map_or(0, |(t, _)| *t));
     let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
@@ -269,7 +272,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         };
 
         let mut s_notes: Vec<String> = Vec::new();
-        let mut busy_now: Vec<String> = Vec::new();
+        let mut busy_now: Vec<(String, u64)> = Vec::new();
         let mut stream = LineStream::new();
         let mut guard = StreamGuard::new();
         let mut end: Option<TurnEnd> = None;
@@ -420,7 +423,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             &mut |m, e, ms| {
                 s_notes.push(format!("planner {m} lỗi sau {ms:.0} ms: {e}"));
                 if Gemini::worth_another(e) {
-                    busy_now.push(m.to_string());
+                    busy_now.push((m.to_string(), Gemini::quota_wait(e).unwrap_or(BUSY_SECS)));
                 }
             },
         );
@@ -428,8 +431,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             s.log_note(Stage::Model, n);
         }
         // Busy models go last, for this run and the next few minutes.
-        for m in busy_now.drain(..) {
-            mark_busy(&m);
+        for (m, secs) in busy_now.drain(..) {
+            mark_busy(&m, secs);
             planners.retain(|p| *p != m);
             planners.push(m);
         }
@@ -459,6 +462,9 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             Err(e) => {
                 s.log_note(Stage::Model, format!("planner lỗi: {e}"));
                 if end.is_none() {
+                    if let Some(msg) = Gemini::quota_message(e) {
+                        break fail(format!("✗ {msg}"), 1);
+                    }
                     if !Gemini::worth_another(e) {
                         break fail(format!("✗ Gọi model lỗi: {e}"), 1);
                     }

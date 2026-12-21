@@ -109,6 +109,48 @@ pub fn error_message(body: &str) -> String {
         .unwrap_or_else(|| body.chars().take(300).collect())
 }
 
+/// "retry in 17h30m5s", "retry in 63110.5s", "retryDelay": "52s" → seconds.
+fn retry_in(l: &str) -> Option<u64> {
+    let at = l
+        .find("retry in ")
+        .map(|i| i + 9)
+        .or_else(|| l.find("retrydelay").map(|i| i + 10))?;
+    let rest = l[at..].trim_start_matches(['"', ':', ' ']);
+    let mut total = 0.0;
+    let mut num = String::new();
+    let mut any = false;
+    for c in rest.chars() {
+        if c.is_ascii_digit() || c == '.' {
+            num.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600.0,
+            'm' => 60.0,
+            's' => 1.0,
+            _ => break,
+        };
+        if num.is_empty() {
+            break;
+        }
+        total += num.parse::<f64>().ok()? * unit;
+        num.clear();
+        any = true;
+    }
+    any.then(|| total.ceil() as u64)
+}
+
+/// 63110 → "17 giờ 32 phút", 90 → "2 phút".
+pub fn human_wait(secs: u64) -> String {
+    let (h, m) = (secs / 3600, (secs % 3600).div_ceil(60));
+    match (h, m) {
+        (h, 60) => format!("{} giờ", h + 1),
+        (0, m) => format!("{} phút", m.max(1)),
+        (h, 0) => format!("{h} giờ"),
+        (h, m) => format!("{h} giờ {m} phút"),
+    }
+}
+
 /// Server-sent events: `data: ...` lines, an empty line ends an event.
 #[derive(Debug, Default)]
 pub struct Sse {
@@ -278,6 +320,40 @@ impl Gemini {
         })
     }
 
+    /// A daily or per-minute quota that ran out ("429 ... quota ...
+    /// Please retry in 63110.5s"): how long to leave the model alone, in
+    /// seconds. One hour when the message names no time.
+    pub fn quota_wait(e: &str) -> Option<u64> {
+        let l = e.to_lowercase();
+        if !(l.contains("429") || l.contains("resource_exhausted")) || !(l.contains("quota") || l.contains("exceeded"))
+        {
+            return None;
+        }
+        Some(retry_in(&l).unwrap_or(3600).max(1))
+    }
+
+    /// A Vietnamese message when every model is out of quota, or None.
+    /// `e` is stream_any's error: "model: error; model: error".
+    pub fn quota_message(e: &str) -> Option<String> {
+        let parts: Vec<&str> = e.split("; ").collect();
+        let waits: Vec<u64> = parts.iter().filter_map(|p| Self::quota_wait(p)).collect();
+        // Every model ran out, or all but ones that merely timed out.
+        let bare = |p: &str| p.split_once(": ").map_or(p.to_string(), |(_, e)| e.to_string());
+        let timeouts = parts
+            .iter()
+            .filter(|p| Self::quota_wait(p).is_none() && (Self::worth_another(p) || Self::worth_another(&bare(p))))
+            .count();
+        if waits.is_empty() || waits.len() + timeouts != parts.len() {
+            return None;
+        }
+        let secs = *waits.iter().min().unwrap_or(&3600);
+        Some(format!(
+            "Khóa Gemini đã hết lượt miễn phí (gói free chỉ có vài chục lượt mỗi ngày). \
+             Thử lại sau khoảng {}, hoặc bật thanh toán cho khóa ở aistudio.google.com, hoặc dùng khóa khác.",
+            human_wait(secs)
+        ))
+    }
+
     pub fn worth_another(e: &str) -> bool {
         let l = e.to_lowercase();
         // An overload reported inside the stream, or a dropped stream.
@@ -430,6 +506,21 @@ mod tests {
     fn which_errors_try_another_model() {
         assert!(Gemini::worth_another("Gemini HTTP 503: overloaded"));
         assert!(Gemini::worth_another("Gemini HTTP 429: quota"));
+        let daily = "Gemini HTTP 429: You exceeded your current quota. Quota exceeded for metric: \
+                     generate_content_free_tier_requests, limit: 20. Please retry in 63110.5s.";
+        assert_eq!(Gemini::quota_wait(daily), Some(63111));
+        assert_eq!(
+            Gemini::quota_wait("Gemini HTTP 429: quota exceeded, retry in 17h30m"),
+            Some(63000)
+        );
+        assert_eq!(Gemini::quota_wait("Gemini HTTP 429: quota exceeded"), Some(3600));
+        assert_eq!(Gemini::quota_wait("Gemini HTTP 503: high demand"), None);
+        let all = format!("a: {daily}; b: Gemini: không gọi được (timeout)");
+        let msg = Gemini::quota_message(&all).unwrap();
+        assert!(msg.contains("17 giờ 32 phút"), "{msg}");
+        assert_eq!(Gemini::quota_message("a: Gemini HTTP 503: high demand"), None);
+        assert_eq!(human_wait(90), "2 phút");
+        assert_eq!(human_wait(3599), "1 giờ");
         assert!(Gemini::worth_another("Gemini: không gọi được: timeout"));
         assert!(Gemini::worth_another(
             "Gemini: This model is currently experiencing high demand."
