@@ -19,6 +19,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod board;
+mod settings;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -61,6 +62,51 @@ struct Bar {
 
 /// The tray's voice item, to update its text.
 struct VoiceItem(MenuItem<tauri::Wry>);
+
+/// The key that opens the bar this run (None: none could be taken).
+pub(crate) struct HotkeyNow(pub Option<String>);
+
+/// Show or hide Yui's own windows in screenshots and recordings.
+pub(crate) fn apply_capture(app: &AppHandle, show: bool) {
+    #[cfg(windows)]
+    if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+        win::set_capture(h, show);
+    }
+    #[cfg(not(windows))]
+    let _ = (app, show);
+}
+
+/// Restart yui.exe so it takes new settings (the ears loop starts it again).
+pub(crate) fn restart_ears(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    bar.live_failed.store(false, Ordering::SeqCst);
+    if let Some(stdin) = bar.ears.lock().unwrap().as_mut() {
+        let _ = writeln!(stdin, "quit");
+        let _ = stdin.flush();
+    }
+}
+
+/// The tray's tooltip says what Yui is doing (design 7.5).
+fn tray_status(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    let key = app
+        .try_state::<HotkeyNow>()
+        .and_then(|h| h.0.clone())
+        .map(|k| format!(" · {k} để mở"))
+        .unwrap_or_default();
+    let what = if *bar.busy.lock().unwrap() {
+        "đang làm việc, gửi màn hình cho Google Gemini"
+    } else if !bar.voice.load(Ordering::SeqCst) {
+        "tắt nghe"
+    } else if bar.live.load(Ordering::SeqCst) {
+        "sẵn sàng (nói chuyện liên tục)"
+    } else {
+        "sẵn sàng (giữ phím để nói)"
+    };
+    if let Some(t) = app.tray_by_id("yui") {
+        let _ = t.set_tooltip(Some(format!("Yui: {what}{key}")));
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct LevelEvent {
@@ -177,18 +223,18 @@ mod win {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
     };
 
     pub fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
         w.hwnd().ok().map(|h| HWND(h.0))
     }
 
-    /// Hide the bar from screenshots, recordings and the model's images.
-    pub fn exclude_from_capture(h: HWND) {
+    /// Show (true) or hide (false) the window in captures.
+    pub fn set_capture(h: HWND, show: bool) {
         // SAFETY: our own top-level window.
         unsafe {
-            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+            let _ = SetWindowDisplayAffinity(h, if show { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
         }
     }
 
@@ -537,6 +583,7 @@ fn set_voice(app: &AppHandle, on: bool) -> bool {
         let _ = item.0.set_text(voice_label(on));
     }
     let _ = app.emit_to("bar", "voice-state", on);
+    tray_status(app);
     on
 }
 
@@ -553,13 +600,21 @@ fn voice_label(on: bool) -> &'static str {
 fn start_ears(app: AppHandle) {
     std::thread::spawn(move || {
         let mut starts = 0;
-        let want_live = std::env::var("YUI_LIVE").map(|v| v.trim() != "0").unwrap_or(true);
         loop {
             starts += 1;
+            // Settings are read again at each start: a restart takes changes.
+            let set = settings::load();
+            let want_live = std::env::var("YUI_LIVE").map(|v| v.trim() != "0").unwrap_or(set.live);
             let bar = app.state::<Bar>();
             let live = want_live && !bar.live_failed.load(Ordering::SeqCst);
             bar.live.store(live, Ordering::SeqCst);
+            tray_status(&app);
             let mut cmd = Command::new(yui_exe());
+            for (k, v) in settings::child_env(&set) {
+                if std::env::var_os(k).is_none() {
+                    cmd.env(k, v);
+                }
+            }
             cmd.arg(if live { "live" } else { "listen" }).arg("--bar");
             let target = *bar.target.lock().unwrap();
             if live && target != 0 {
@@ -639,6 +694,7 @@ fn ear_line(app: &AppHandle, line: &str) {
             if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
                 win::set_no_activate(h, on);
             }
+            tray_status(app);
             app.emit_to("bar", "live-working", on)
         }
         "E" => app.emit_to("bar", "voice-error", rest),
@@ -651,7 +707,11 @@ fn ear_line(app: &AppHandle, line: &str) {
 }
 
 fn main() {
-    let hotkey = std::env::var("YUI_BAR_HOTKEY").ok().filter(|h| !h.trim().is_empty());
+    let set = settings::load();
+    let hotkey = std::env::var("YUI_BAR_HOTKEY")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .or(set.hotkey.clone());
 
     tauri::Builder::default()
         .manage(Bar::default())
@@ -684,10 +744,14 @@ fn main() {
             board::board_save,
             board::board_open,
             board::board_new,
-            board::board_closed
+            board::board_closed,
+            settings::settings_get,
+            settings::settings_set
         ])
         .setup(move |app| {
-            let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
+            let voice_on = std::env::var("YUI_VOICE")
+                .map(|v| v.trim() != "0")
+                .unwrap_or(set.voice_on_start);
             app.state::<Bar>().voice.store(voice_on, Ordering::SeqCst);
             start_ears(app.handle().clone());
             // The user's choice first, then the defaults.
@@ -711,7 +775,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("bar")
                 && let Some(h) = win::hwnd(&w)
             {
-                win::exclude_from_capture(h);
+                win::set_capture(h, set.show_in_capture);
             }
 
             let open_label = match &chosen {
@@ -724,10 +788,12 @@ fn main() {
             };
             let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let voice = MenuItem::with_id(app, "voice", voice_label(voice_on), true, None::<&str>)?;
+            app.manage(HotkeyNow(chosen.clone()));
             let boardi = MenuItem::with_id(app, "board", "Mở bảng vẽ", true, None::<&str>)?;
+            let setti = MenuItem::with_id(app, "settings", "Cài đặt", true, None::<&str>)?;
             let trace = MenuItem::with_id(app, "trace", "Xem nhật ký luồng", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &voice, &boardi, &trace, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &voice, &boardi, &trace, &setti, &quit])?;
             app.manage(VoiceItem(voice.clone()));
             let mut tray = TrayIconBuilder::with_id("yui")
                 .tooltip(tip)
@@ -748,6 +814,7 @@ fn main() {
                     "open" => open_bar(app),
                     "trace" => open_trace(app),
                     "board" => board::open_window(app),
+                    "settings" => settings::open_window(app),
                     "voice" => {
                         let on = !app.state::<Bar>().voice.load(Ordering::SeqCst);
                         set_voice(app, on);
@@ -764,6 +831,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            tray_status(app.handle());
 
             // Say once which key opens the bar, or that none could be taken.
             let notice = match &chosen {

@@ -1497,7 +1497,7 @@ pub fn main(args: &Args) -> ExitCode {
             );
             Memory::open(&p, &work)
         });
-    let mem = match mem {
+    let mut mem = match mem {
         Ok(m) => Some(m),
         Err(e) => {
             out.line(
@@ -1507,6 +1507,28 @@ pub fn main(args: &Args) -> ExitCode {
             None
         }
     };
+    // Crash recovery (design 8.7 part 4): a work a Yui left running when it
+    // died is offered back, never carried on without the user.
+    let mut recovery_note: Option<String> = None;
+    if let Some(m) = mem.as_mut() {
+        let me = std::process::id();
+        let paused = m.recover(|pid| pid != me && yui_alive(pid)).unwrap_or_default();
+        if let Some(p) = paused.first() {
+            for older in &paused[1..] {
+                let _ = m.drop_work(&older.work);
+            }
+            m.set_work(&p.work);
+            recovery_note = Some(recovery_text(p));
+            trace::note(L::Memory, L::Core, "khôi phục sau khi Yui bị tắt ngang", &p.snapshot);
+            out.line(
+                'N',
+                "Lần trước Yui bị tắt ngang khi đang làm dở. Nói \"làm tiếp\" để Yui làm tiếp, hoặc nói việc mới.",
+            );
+        }
+        if let Err(e) = m.claim(me) {
+            out.line('N', &format!("bộ nhớ: không nhận được việc: {e}"));
+        }
+    }
     let remember = |kind: Kind, req: Option<i64>, text: &str, img: Option<&[u8]>| -> Option<i64> {
         mem.as_ref().and_then(|m| m.log(req, kind, text, img).ok())
     };
@@ -1607,7 +1629,12 @@ pub fn main(args: &Args) -> ExitCode {
         &format!("{} khoá API, cửa sổ đích {target0}", keys.len()),
     );
     // Drawings fade by themselves, as in Freefall: the screen stays clean.
-    layer1::set_draw_ttl(Some(DRAW_TTL_MS));
+    // The fade time from the settings (0: drawings stay until erased).
+    let ttl = std::env::var("YUI_DRAW_TTL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(DRAW_TTL_MS);
+    layer1::set_draw_ttl((ttl > 0.0).then_some(ttl));
     if !bar {
         println!("🎤 Yui Live: cứ nói chuyện (Ctrl+C để thoát)...");
     }
@@ -1708,6 +1735,9 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 Ok(Ctl::Quit) | Err(TryRecvError::Disconnected) => {
                     trace::note(L::Bar, L::Core, "thoát", "");
+                    if let Some(m) = &mem {
+                        let _ = m.finish("idle");
+                    }
                     if let Some(t) = &task {
                         t.stop();
                     }
@@ -1896,6 +1926,19 @@ pub fn main(args: &Args) -> ExitCode {
                 let recent = mem.as_ref().and_then(|m| m.recent_talk(400).ok()).unwrap_or_default();
                 let handoff = mem.as_ref().and_then(|m| m.last_checkpoint().ok().flatten());
                 let state_md = mem.as_ref().and_then(|m| m.read("state.md").ok().flatten());
+                if let Some(note) = recovery_note.take() {
+                    trace::hop(
+                        L::Memory,
+                        L::Live,
+                        "báo việc dở sau khi bị tắt ngang",
+                        None,
+                        Some(note.len()),
+                        &note,
+                    );
+                    if let Err(e) = c.live.send(realtime::text_turn(&note, false)) {
+                        broke = Some(e);
+                    }
+                }
                 if !recent.is_empty() || handoff.is_some() {
                     let pack = realtime::fresh_pack(
                         handoff.as_deref(),
@@ -2114,6 +2157,9 @@ pub fn main(args: &Args) -> ExitCode {
                 if let Some(c) = conn.take() {
                     c.live.close();
                 }
+                if let Some(m) = &mem {
+                    let _ = m.finish("idle");
+                }
                 return ExitCode::SUCCESS;
             }
             trace::note(L::Mic, L::Core, "micro đã tắt", "");
@@ -2166,6 +2212,15 @@ pub fn main(args: &Args) -> ExitCode {
                         &format!("{name}: {result}"),
                         if ok { None } else { image.as_deref() },
                     );
+                    if let Some(m) = &mem {
+                        let snap = json!({
+                            "recent": m.recent_talk(8).unwrap_or_default(),
+                            "last_tool": name,
+                            "last_result": result,
+                            "ok": ok,
+                        });
+                        let _ = m.snapshot(&snap.to_string());
+                    }
                     out.line('T', result.lines().last().unwrap_or(""));
                     let state_md = mem.as_ref().and_then(|m| m.read("state.md").ok().flatten());
                     let mut r = json!({ "result": result, "ok": ok });
@@ -2683,6 +2738,38 @@ fn board_note(j: &str) -> String {
             .unwrap_or_default(),
         v["note"].as_str().unwrap_or(""),
     )
+}
+
+/// Whether `pid` is a running Yui (a PID reused by another program does
+/// not count).
+fn yui_alive(pid: u32) -> bool {
+    focus::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("yui.exe"))
+}
+
+/// What the model is told about work a Yui left when it was killed.
+fn recovery_text(p: &memory::Paused) -> String {
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64 - p.updated)
+        .unwrap_or(0);
+    let mut t = format!(
+        "[Yui] RECOVERY: the last Yui was killed {} minutes ago while working; the work is paused. \
+         Do not carry it on by yourself. In your first answer tell the user in one short sentence what was left \
+         unfinished and ask if they want to continue. If they say continue (\"làm tiếp\"): read plan.md and state.md \
+         with notes, look at the screen first, and go on from the unfinished step; never repeat steps blindly.",
+        when / 60
+    );
+    if let Some(h) = &p.handoff {
+        t.push_str(&format!("\nLast handoff: {h}"));
+    }
+    if let Some(s) = &p.state_md {
+        t.push_str(&format!("\nstate.md: {s}"));
+    }
+    if !p.snapshot.is_empty() {
+        let snap: String = p.snapshot.chars().take(4000).collect();
+        t.push_str(&format!("\nLast snapshot: {snap}"));
+    }
+    t
 }
 
 fn stop_all(barge: &AtomicBool, task: &Option<Task>, queue: &mut VecDeque<ToolCall>) {

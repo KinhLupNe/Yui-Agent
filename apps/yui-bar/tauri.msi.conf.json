@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": ["msi"],
+    "publisher": "Yui",
+    "shortDescription": "Yui: trợ lý điều khiển máy tính bằng giọng nói",
+    "longDescription": "Yui nghe, nhìn màn hình và làm giúp bạn trên Windows: nói chuyện liên tục, khoanh và chỉ dẫn trên màn hình, bảng vẽ riêng.",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "../../target/release/yui.exe": "yui.exe"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "wix": { "language": "en-US" }
+    }
+  }
+}
