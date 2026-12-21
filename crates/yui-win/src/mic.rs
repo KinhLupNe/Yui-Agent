@@ -6,7 +6,8 @@
 //!
 //! The capture runs on a thread of its own and hands every packet to a
 //! callback. If the device goes away (unplugged, default changed), it
-//! opens the new default after a second.
+//! opens the new default after a second; a device silent for 30 seconds
+//! (no packets at all, not just quiet) is reopened too.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,9 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use yui_core::voice::RATE;
+
+/// No packet for this long: the device is reopened (design 8.5).
+const WATCHDOG: Duration = Duration::from_secs(30);
 
 /// The capture thread. Dropping it stops the capture.
 pub struct Mic {
@@ -145,14 +149,19 @@ fn capture(
         on_news(MicNews::Opened);
 
         let mut buf: Vec<i16> = Vec::with_capacity(RATE as usize / 10);
+        let mut last_packet = std::time::Instant::now();
         let result = loop {
             if stop.load(Ordering::SeqCst) {
                 break Ok(());
             }
             if WaitForSingleObject(event.0, 200) != WAIT_OBJECT_0 {
-                // No packet in 200 ms: a device that stopped quietly.
+                // Watchdog: a device that went quiet for 30 s is reopened.
+                if last_packet.elapsed() > WATCHDOG {
+                    break Err("micro: không có tiếng từ thiết bị 30 giây, mở lại".into());
+                }
                 continue;
             }
+            last_packet = std::time::Instant::now();
             buf.clear();
             loop {
                 let n = match cap.GetNextPacketSize() {
