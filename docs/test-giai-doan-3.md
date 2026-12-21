@@ -91,6 +91,14 @@ target\release\yui.exe ask "viết một câu chào buổi tối" --target thu
 
 Nếu thấy "Khóa Gemini đã hết lượt miễn phí... thử lại sau khoảng X giờ": đó không phải lỗi của Yui. Gói free chỉ có khoảng 20 lượt mỗi ngày cho mỗi model. Chờ hết thời gian đó, bật thanh toán cho khóa ở aistudio.google.com, hoặc đặt khóa khác vào `GEMINI_API_KEY`. Yui nhớ model nào hết lượt và tạm bỏ qua nó đến giờ đó.
 
+Có nhiều khóa thì đặt hết vào biến `GEMINI_API_KEYS`, cách nhau bằng dấu phẩy (mức user, không ghi vào repo):
+
+```powershell
+[Environment]::SetEnvironmentVariable("GEMINI_API_KEYS", "khoa1,khoa2,khoa3", "User")
+```
+
+Yui dùng model tốt nhất với từng khóa lần lượt; khóa nào hết lượt thì chuyển sang khóa kế, hết cả thì mới xuống model yếu hơn. Dòng "↪ ... đã dùng ..." ghi khóa bằng 6 ký tự mã hóa, không lộ khóa thật.
+
 ## 7. Gặp lỗi thì gửi gì
 
 - Dòng lỗi trong PowerShell, và file `yui-log.jsonl` trong thư mục đang đứng (hoặc `%LOCALAPPDATA%\Yui\yui-log.jsonl` nếu chạy từ thanh lệnh).

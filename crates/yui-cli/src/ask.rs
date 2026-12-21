@@ -89,6 +89,27 @@ fn mark_busy(model: &str, secs: u64) {
     let _ = std::fs::write(p, lines.join("\n"));
 }
 
+/// Slots marked busy are left out while a free one remains; with none
+/// free, all are kept, the one free soonest first.
+fn free_first(slots: Vec<String>, marks: &[(u64, String)]) -> Vec<String> {
+    let until = |s: &String| marks.iter().find(|(_, b)| b == s).map_or(0, |(t, _)| *t);
+    let free: Vec<String> = slots.iter().filter(|s| until(s) == 0).cloned().collect();
+    if !free.is_empty() {
+        return free;
+    }
+    let mut all = slots;
+    all.sort_by_key(until);
+    all
+}
+
+/// "gemini-3.8-flash#a1b2c3" → "gemini-3.8-flash (khóa a1b2c3)".
+fn show(slot: &str) -> String {
+    match gemini::split_slot(slot) {
+        (m, Some(fp)) => format!("{m} (khóa {fp})"),
+        (m, None) => m.to_string(),
+    }
+}
+
 fn model(var: &str, default: &str) -> String {
     std::env::var(var)
         .ok()
@@ -181,12 +202,14 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             planners.push(m.to_string());
         }
     }
-    // Models that were busy a moment ago go last, so they are tried only
-    // when nothing else answers.
-    // Among busy ones, the one free soonest is tried first.
+    // Every (model, key) slot, best model first, each key in turn.
     let marks = busy_marks();
-    planners.sort_by_key(|m| marks.iter().find(|(_, b)| b == m).map_or(0, |(t, _)| *t));
-    let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
+    let mut planners = free_first(brain.slots(&planners), &marks);
+    let decider_model = free_first(
+        brain.slots(&[model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL)]),
+        &marks,
+    )
+    .swap_remove(0);
 
     // The decider runs while the planner starts.
     let (dtx, drx) = mpsc::channel();
@@ -445,7 +468,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         match &streamed {
             Ok((used, t)) => {
                 if *used != planners[0] {
-                    println!("↪ {} đang bận, đã dùng {used}.", planners[0]);
+                    println!("↪ {} đang bận, đã dùng {}.", show(&planners[0]), show(used));
                     // Stay on the model that answered for later turns.
                     planners.retain(|m| m != used);
                     planners.insert(0, used.clone());
