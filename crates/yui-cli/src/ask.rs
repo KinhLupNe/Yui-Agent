@@ -74,11 +74,6 @@ fn busy_marks() -> Vec<(u64, String)> {
         .collect()
 }
 
-/// Models that were busy in the last few minutes.
-fn busy_models() -> Vec<String> {
-    busy_marks().into_iter().map(|(_, m)| m).collect()
-}
-
 fn mark_busy(model: &str) {
     let Some(p) = busy_path() else { return };
     let mut lines: Vec<String> = busy_marks()
@@ -185,8 +180,9 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
     }
     // Models that were busy a moment ago go last, so they are tried only
     // when nothing else answers.
-    let busy = busy_models();
-    planners.sort_by_key(|m| busy.contains(m));
+    // Among busy ones, the one marked longest ago is tried first.
+    let marks = busy_marks();
+    planners.sort_by_key(|m| marks.iter().find(|(_, b)| b == m).map_or(0, |(t, _)| *t));
     let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
 
     // The decider runs while the planner starts.
