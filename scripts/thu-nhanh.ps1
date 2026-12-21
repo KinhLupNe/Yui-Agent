@@ -19,14 +19,15 @@ $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $results = New-Object System.Collections.Generic.List[object]
 
-function Step($name, [scriptblock]$body) {
+# Not $name: PowerShell scopes are dynamic, so the step blocks would see it.
+function Step($label, [scriptblock]$body) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ok = $false; $note = ''
     try { $r = & $body; $ok = ($r -ne $false) } catch { $note = $_.Exception.Message }
     $sw.Stop()
-    $results.Add([pscustomobject]@{ 'Bước' = $name; 'Kết quả' = $(if ($ok) { 'OK' } else { 'LỖI' }); 'ms' = $sw.ElapsedMilliseconds; 'Ghi chú' = $note })
+    $results.Add([pscustomobject]@{ 'Bước' = $label; 'Kết quả' = $(if ($ok) { 'OK' } else { 'LỖI' }); 'ms' = $sw.ElapsedMilliseconds; 'Ghi chú' = $note })
     $mark = if ($ok) { '✓' } else { '✗' }
-    Write-Host ("{0} {1,-42} {2,6} ms  {3}" -f $mark, $name, $sw.ElapsedMilliseconds, $note)
+    Write-Host ("{0} {1,-42} {2,6} ms  {3}" -f $mark, $label, $sw.ElapsedMilliseconds, $note)
     return $ok
 }
 
