@@ -207,7 +207,13 @@ fn hide(app: AppHandle, window: WebviewWindow) {
 
 /// Hand the request to `yui ask` and stream what it prints back to the bar.
 #[tauri::command]
-fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) -> Result<(), String> {
+fn submit(
+    app: AppHandle,
+    window: WebviewWindow,
+    bar: State<Bar>,
+    text: String,
+    before: Option<String>,
+) -> Result<(), String> {
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("Bạn chưa nhập gì".into());
@@ -219,7 +225,8 @@ fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) 
         }
         *busy = true;
     }
-    start_run(&app, &window, text, None).inspect_err(|_| *bar.busy.lock().unwrap() = false)
+    let before = before.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    start_run(&app, &window, text, before).inspect_err(|_| *bar.busy.lock().unwrap() = false)
 }
 
 /// Run `yui ask` (busy is already set).

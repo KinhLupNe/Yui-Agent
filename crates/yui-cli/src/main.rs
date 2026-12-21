@@ -39,7 +39,7 @@ Tùy chọn:
   --no-log             không ghi log
   --json               (yui table) in JSON
   --max-turns <n>      (yui ask) số lượt hỏi model tối đa (mặc định 8)
-  --before \"<yêu cầu>\"  (yui ask) yêu cầu trước vừa bị người dùng nói chen ngang
+  --before \"<yêu cầu>\"  (yui ask) yêu cầu ngay trước trong cùng cuộc trò chuyện (đã xong hoặc vừa bị nói chen ngang)
   --keep               (yui listen) nghe tiếp sau mỗi câu
   --bar                (yui listen) chế độ cho thanh lệnh: giao thức dòng, nhận on/off trên stdin
 

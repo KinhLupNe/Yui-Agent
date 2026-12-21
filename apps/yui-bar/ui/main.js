@@ -19,6 +19,11 @@ let fadeTimer = null;
 let voice = true;
 // The text in the box came from the voice (typing takes it over).
 let voiceOwned = false;
+// Conversation: after a spoken request is done the bar keeps listening a
+// while, and a follow-up goes with the request before it.
+const FOLLOW_UP_MS = 15000;
+let lastRequest = "";
+let lastByVoice = false;
 
 function placeholder() {
   input.placeholder = voice ? "Nói hoặc gõ để nhờ Yui..." : "Nhờ Yui làm gì đó...";
@@ -66,11 +71,13 @@ function fadeOut(ms) {
   }, ms);
 }
 
-async function send(text) {
+async function send(text, byVoice = false, before = null) {
   setState("working");
   show("Đang nghĩ...");
+  lastRequest = text;
+  lastByVoice = byVoice;
   try {
-    await invoke("submit", { text });
+    await invoke("submit", { text, before });
   } catch (err) {
     setState("idle");
     show(String(err), true);
@@ -111,7 +118,12 @@ listen("yui-done", ({ payload }) => {
   if (payload.code === 0) {
     setState("done");
     if (!status.textContent.startsWith("✅")) show("✅ Xong");
-    fadeOut(3500);
+    if (lastByVoice && voice) {
+      show(`${status.textContent} · Cần gì nữa cứ nói tiếp`);
+      fadeOut(FOLLOW_UP_MS);
+    } else {
+      fadeOut(3500);
+    }
   } else {
     setState("failed");
     status.classList.add("error");
@@ -124,6 +136,8 @@ listen("yui-restart", ({ payload }) => {
   clearTimeout(fadeTimer);
   setState("working");
   input.value = payload;
+  lastRequest = String(payload);
+  lastByVoice = true;
   show("↪ Làm theo câu mới...");
 });
 
@@ -176,6 +190,11 @@ listen("voice-interim", ({ payload }) => {
     show("🎤 Đang nghe...");
   } else if (state === "working") {
     show(`🎤 ${text}`);
+  } else if (lastByVoice) {
+    // Done, and the user goes on talking: hold the bar open.
+    clearTimeout(fadeTimer);
+    bar.classList.remove("fading");
+    show(`🎤 ${text}`);
   }
 });
 
@@ -192,15 +211,21 @@ listen("voice-final", async ({ payload }) => {
     }
     return;
   }
+  // A follow-up while the last result still shows: same conversation.
+  const followUp = (state === "done" || state === "failed") && lastByVoice ? lastRequest : null;
   if (state === "done" || state === "failed") reset();
   if (input.value && !voiceOwned) return; // typed text wins
   input.value = text;
   voiceOwned = true;
-  send(text);
+  send(text, true, followUp);
 });
 
 listen("voice-none", () => {
   if (state === "idle" && status.textContent.startsWith("🎤")) show("");
+  if ((state === "done" || state === "failed") && status.textContent.startsWith("🎤")) {
+    show("Cần gì nữa cứ nói tiếp");
+    fadeOut(FOLLOW_UP_MS);
+  }
 });
 
 listen("voice-note", ({ payload }) => {
