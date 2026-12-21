@@ -67,7 +67,7 @@ apps\yui-bar\target\release\yui-bar.exe
 - Đứng ở cửa sổ muốn Yui làm, bấm **Ctrl+Alt+Y** (hoặc bấm icon Yui ở khay; đổi phím bằng biến `YUI_BAR_HOTKEY`, phím bị app khác giữ thì Yui thử Win+Alt+Y rồi Ctrl+Shift+Y và báo phím đang dùng), gõ yêu cầu, Enter.
 - Thanh lệnh trả focus cho cửa sổ đó, hiện từng bước Yui đang làm, xong thì tự ẩn. Esc 2 lần để dừng, Esc lúc đang gõ để đóng thanh.
 - Thanh lệnh ẩn khỏi ảnh chụp màn hình. Icon ở khay hệ thống có mục Thoát.
-- `yui-bar.exe` tìm `yui.exe` cùng thư mục, không có thì tìm trong PATH. Log ghi vào `%LOCALAPPDATA%\Yui\yui-log.jsonl`.
+- `yui-bar.exe` tìm `yui.exe` cùng thư mục, không có thì tìm trong PATH. Log ghi vào `%LOCALAPPDATA%\Yui\yui-log.jsonl`. Nhật ký luồng của Yui Live ghi vào `%LOCALAPPDATA%\Yui\logs\`, xem bằng khay Yui → Xem nhật ký luồng ([docs/nhat-ky-yui.md](docs/nhat-ky-yui.md)); mọi tính năng mới phải ghi bước của nó vào đây.
 
 ## Lệnh
 

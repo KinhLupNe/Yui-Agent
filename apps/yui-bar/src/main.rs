@@ -91,6 +91,73 @@ fn yui_exe() -> PathBuf {
     PathBuf::from("yui")
 }
 
+/// Where Yui Live writes its flow log (one file per run).
+fn trace_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui").join("logs"))
+}
+
+#[derive(serde::Serialize)]
+struct TraceFile {
+    name: String,
+    size: u64,
+}
+
+/// The flow logs, newest first.
+#[tauri::command]
+fn trace_list() -> Vec<TraceFile> {
+    let Some(dir) = trace_dir() else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<TraceFile> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !name.ends_with(".jsonl") {
+                return None;
+            }
+            Some(TraceFile {
+                name,
+                size: e.metadata().ok()?.len(),
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| b.name.cmp(&a.name));
+    v
+}
+
+/// The part of a flow log from byte `from` on (the viewer follows a
+/// running log by asking for what came after what it has).
+#[tauri::command]
+fn trace_read(name: String, from: u64) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if name.contains(['/', '\\']) || name.contains("..") || !name.ends_with(".jsonl") {
+        return Err("tên file không hợp lệ".into());
+    }
+    let dir = trace_dir().ok_or("không có thư mục LOCALAPPDATA")?;
+    let mut f = std::fs::File::open(dir.join(&name)).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.take(8 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    // Only whole lines: a line being written stays for the next read.
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    buf.truncate(end);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Open the flow-log viewer (tray menu).
+fn open_trace(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("log") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = tauri::WebviewWindowBuilder::new(app, "log", tauri::WebviewUrl::App("log.html".into()))
+        .title("Yui: nhật ký luồng")
+        .inner_size(1360.0, 860.0)
+        .min_inner_size(900.0, 500.0)
+        .build();
+}
+
 fn log_path() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui");
     std::fs::create_dir_all(&dir).ok()?;
@@ -591,7 +658,9 @@ fn main() {
             listen,
             toggle_voice,
             live_text,
-            voice_mode
+            voice_mode,
+            trace_list,
+            trace_read
         ])
         .setup(move |app| {
             let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
@@ -631,8 +700,9 @@ fn main() {
             };
             let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let voice = MenuItem::with_id(app, "voice", voice_label(voice_on), true, None::<&str>)?;
+            let trace = MenuItem::with_id(app, "trace", "Xem nhật ký luồng", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &voice, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &voice, &trace, &quit])?;
             app.manage(VoiceItem(voice.clone()));
             let mut tray = TrayIconBuilder::with_id("yui")
                 .tooltip(tip)
@@ -651,6 +721,7 @@ fn main() {
                 })
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => open_bar(app),
+                    "trace" => open_trace(app),
                     "voice" => {
                         let on = !app.state::<Bar>().voice.load(Ordering::SeqCst);
                         set_voice(app, on);

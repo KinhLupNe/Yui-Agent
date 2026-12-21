@@ -43,6 +43,7 @@ use yui_core::frame::{self, Rgb, Ring};
 use yui_core::log::Log;
 use yui_core::motion::Speed;
 use yui_core::refs;
+use yui_core::trace::{self, Lane as L};
 use yui_core::voice::{self, Transcript, Vad, VadOut};
 use yui_win::exec::{self, Options, Session, Step};
 use yui_win::focus::{self, Win};
@@ -211,14 +212,29 @@ fn ask_json(brain: &Arc<Gemini>, system: &str, user: String, image: Option<Vec<u
     };
     let one = |brain: &Gemini, slot: &str, r: &Request| {
         let t0 = Instant::now();
-        let got = brain.generate(slot, r);
-        // Timing for tuning, never the key: a slot is model#fingerprint.
-        eprintln!(
-            "vision {} {} ms {}",
-            slot.split('#').next().unwrap_or(""),
-            t0.elapsed().as_millis(),
-            if got.is_ok() { "ok" } else { "err" }
+        let model = slot.split('#').next().unwrap_or("");
+        trace::hop(
+            L::Hands,
+            L::Vision,
+            &format!("hỏi model ảnh {model}"),
+            None,
+            Some(r.image.as_ref().map_or(0, Vec::len) + r.user.len()),
+            &r.user,
         );
+        let got = brain.generate(slot, r);
+        // The slot is model#fingerprint: only the model goes in the log.
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        match &got {
+            Ok((t, _)) => trace::hop(
+                L::Vision,
+                L::Hands,
+                &format!("{model} trả lời"),
+                Some(ms),
+                Some(t.len()),
+                t,
+            ),
+            Err(e) => trace::hop(L::Vision, L::Hands, &format!("{model} lỗi"), Some(ms), None, e),
+        }
         got.map(|(t, _)| t)
     };
     let mut last = String::from("không có model");
@@ -264,7 +280,10 @@ struct Crop {
 /// screen's pixels here, so the model never does arithmetic.
 fn locate_in(brain: &Arc<Gemini>, desc: &str, f: &Rgb, c: &Crop) -> Result<Option<(u32, u32, u32, u32)>, String> {
     let z = c.zoom.max(0.1);
-    let (ow, oh) = (((c.w as f64) * z).round().max(1.0) as usize, ((c.h as f64) * z).round().max(1.0) as usize);
+    let (ow, oh) = (
+        ((c.w as f64) * z).round().max(1.0) as usize,
+        ((c.h as f64) * z).round().max(1.0) as usize,
+    );
     let mut data = Vec::with_capacity(ow * oh * 3);
     for yy in 0..oh {
         let sy = (c.y as usize + (yy as f64 / z) as usize).min(f.height - 1);
@@ -418,10 +437,18 @@ impl Hands {
         let f = &k.frame;
         let (fw, fh) = (f.width as u32, f.height as u32);
         let key = desc.trim().to_lowercase();
-        if let Some((_, p, _)) = self.found.iter().find(|(d, Place::Point(x, y, _), seen)| {
-            *d == key && !patch_changed(seen, f, *x as usize, *y as usize)
-        }) {
-            eprintln!("vision cache hit");
+        if let Some((_, p, _)) = self
+            .found
+            .iter()
+            .find(|(d, Place::Point(x, y, _), seen)| *d == key && !patch_changed(seen, f, *x as usize, *y as usize))
+        {
+            let Place::Point(x, y, r) = p;
+            trace::note(
+                L::Hands,
+                L::Hands,
+                "dùng lại chỗ đã tìm (màn hình chỗ đó chưa đổi)",
+                &format!("\"{desc}\" ở {x},{y} r={r} (px màn hình)"),
+            );
             return Ok(p.clone());
         }
         // Pass 1: the whole screen, a box in Gemini's own 0-1000 space.
@@ -435,7 +462,27 @@ impl Hands {
             zoom: (1280.0 / fw.max(fh) as f64).min(1.0),
         };
         let not_found = || format!("không thấy \"{desc}\" trên màn hình");
-        let b = locate_in(&self.brain, desc, f, &whole)?.ok_or_else(not_found)?;
+        let t0 = Instant::now();
+        trace::hop(
+            L::Screen,
+            L::Hands,
+            "lấy khung hình để tìm",
+            None,
+            Some(f.data.len()),
+            &format!("{fw}x{fh} px"),
+        );
+        let b = locate_in(&self.brain, desc, f, &whole)?.ok_or_else(|| {
+            trace::note(L::Hands, L::Hands, "lượt 1 (cả màn hình): không thấy", desc);
+            not_found()
+        })?;
+        trace::hop(
+            L::Hands,
+            L::Hands,
+            "lượt 1 (cả màn hình): thấy",
+            Some(t0.elapsed().as_secs_f64() * 1000.0),
+            None,
+            &format!("hộp {},{} → {},{} (px màn hình)", b.0, b.1, b.2, b.3),
+        );
         // Pass 2: look again, close up, around what pass 1 found
         // (button_plan 3: a sharp crop before aiming at a small thing).
         let (cx, cy) = ((b.0 + b.2) / 2, (b.1 + b.3) / 2);
@@ -449,15 +496,51 @@ impl Hands {
             h: side.min(fh),
             zoom: (768.0 / side.min(fw).max(1) as f64).clamp(1.0, 3.0),
         };
+        let t1 = Instant::now();
         let b = match locate_in(&self.brain, desc, f, &near) {
-            Ok(Some(b2)) => b2,
-            _ => b,
+            Ok(Some(b2)) => {
+                trace::hop(
+                    L::Hands,
+                    L::Hands,
+                    "lượt 2 (soi gần): thấy",
+                    Some(t1.elapsed().as_secs_f64() * 1000.0),
+                    None,
+                    &format!(
+                        "vùng soi {},{} {}x{} phóng {:.1}x; hộp {},{} → {},{}",
+                        near.x, near.y, near.w, near.h, near.zoom, b2.0, b2.1, b2.2, b2.3
+                    ),
+                );
+                b2
+            }
+            other => {
+                trace::hop(
+                    L::Hands,
+                    L::Hands,
+                    "lượt 2 (soi gần): không thấy, giữ kết quả lượt 1",
+                    Some(t1.elapsed().as_secs_f64() * 1000.0),
+                    None,
+                    &format!("{:?}", other.err()),
+                );
+                b
+            }
         };
         let (cx, cy) = ((b.0 + b.2) / 2, (b.1 + b.3) / 2);
         // Ring it: half the diagonal plus a little air (button_plan 8).
         let (bw, bh) = ((b.2 - b.0) as f64, (b.3 - b.1) as f64);
         let r = ((bw * bw + bh * bh).sqrt() / 2.0 + 4.0).round().max(12.0) as u32;
         let p = Place::Point(cx.min(fw - 1), cy.min(fh - 1), r);
+        trace::hop(
+            L::Hands,
+            L::Hands,
+            "đã định vị",
+            Some(t0.elapsed().as_secs_f64() * 1000.0),
+            None,
+            &format!(
+                "\"{desc}\" tâm {},{} bán kính {r} (px màn hình); ms = cả 2 lượt",
+                cx.min(fw - 1),
+                cy.min(fh - 1)
+            ),
+        );
         self.found.retain(|(d, _, _)| *d != key);
         if self.found.len() >= 16 {
             self.found.remove(0);
@@ -738,6 +821,12 @@ impl Hands {
                     );
                 }
             };
+            trace::note(
+                L::Hands,
+                L::Hands,
+                &format!("hiểu dòng {}", i + 1),
+                &format!("model viết: {} | sau khi đổi toạ độ/tìm chỗ: {resolved}", sources[i]),
+            );
             let command = match parse_line(&resolved) {
                 Ok(c) => c,
                 Err(e) => {
@@ -765,6 +854,12 @@ impl Hands {
         // up to the first one that changes something.
         for l in &lines {
             if let Err(e) = self.fence_point(&l.command) {
+                trace::note(
+                    L::Hands,
+                    L::Hands,
+                    "kiểm tra trước khi bấm: chặn",
+                    &format!("dòng {} ({}): {e}", l.number, l.source),
+                );
                 self.send_screen();
                 return (
                     format!("✗ dòng {} ({}): {e}. Chưa làm dòng nào.", l.number, l.source),
@@ -793,7 +888,27 @@ impl Hands {
                 break;
             }
             let _ = self.tx.send(FromHands::Line(l.source.clone()));
-            match s.step(l) {
+            let to = if l.command.is_overlay() { L::Overlay } else { L::Input };
+            let t0 = Instant::now();
+            let got = s.step(l);
+            trace::hop(
+                L::Hands,
+                to,
+                &format!("dòng {}", l.number),
+                Some(t0.elapsed().as_secs_f64() * 1000.0),
+                None,
+                &format!(
+                    "{} → {}",
+                    l.source,
+                    match &got {
+                        Step::Ok(_) => "xong".to_string(),
+                        Step::Paused { .. } => "dừng vì người dùng chạm chuột/phím".to_string(),
+                        Step::Stopped => "dừng theo lời người dùng".to_string(),
+                        Step::Failed(e) => format!("lỗi: {e}"),
+                    }
+                ),
+            );
+            match got {
                 Step::Ok(r) => {
                     let mut t = format!("✓ {}", l.source);
                     if let Some(v) = r.verdict {
@@ -1328,6 +1443,19 @@ pub fn main(args: &Args) -> ExitCode {
         .ok();
 
     out.line('M', "live");
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+        let dir = std::path::PathBuf::from(d).join("Yui").join("logs");
+        match trace::start(&dir, "live", 30) {
+            Ok(p) => out.line('N', &format!("nhật ký luồng: {}", p.display())),
+            Err(e) => out.line('N', &format!("không ghi được nhật ký luồng: {e}")),
+        }
+    }
+    trace::note(
+        L::Core,
+        L::Core,
+        "Yui Live khởi động",
+        &format!("{} khoá API, cửa sổ đích {target0}", keys.len()),
+    );
     // Drawings fade by themselves, as in Freefall: the screen stays clean.
     layer1::set_draw_ttl(Some(DRAW_TTL_MS));
     if !bar {
@@ -1389,6 +1517,13 @@ pub fn main(args: &Args) -> ExitCode {
     let mut last_speech = Instant::now() - AFTER_SPEECH;
 
     let mut last_level = Instant::now();
+    // For the flow log.
+    let mut connect_at = Instant::now();
+    let mut speech_at = Instant::now();
+    let mut audio_sent = 0usize;
+    let mut first_heard = true;
+    let mut first_said = true;
+    let mut frames_sent = 0u32;
     let mut vout = Vec::new();
     let mut raw = Vec::new();
 
@@ -1398,6 +1533,7 @@ pub fn main(args: &Args) -> ExitCode {
             match ctl.try_recv() {
                 Ok(Ctl::On) => {
                     if !hearing {
+                        trace::note(L::Bar, L::Core, "bật nghe", "");
                         hearing = true;
                         vad.reset();
                         since = Instant::now();
@@ -1405,6 +1541,7 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 Ok(Ctl::Off) => {
                     if hearing {
+                        trace::note(L::Bar, L::Core, "tắt nghe", "");
                         hearing = false;
                         vad.reset();
                         out.level([0.0; 4], false);
@@ -1415,6 +1552,7 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                 }
                 Ok(Ctl::Quit) | Err(TryRecvError::Disconnected) => {
+                    trace::note(L::Bar, L::Core, "thoát", "");
                     if let Some(t) = &task {
                         t.stop();
                     }
@@ -1426,6 +1564,12 @@ pub fn main(args: &Args) -> ExitCode {
                 Ok(Ctl::Target(h)) => {
                     if h != 0 && h != target {
                         target = h;
+                        trace::note(
+                            L::Bar,
+                            L::Core,
+                            "đổi cửa sổ đích",
+                            &format!("{h} \"{}\"", focus::title(Win(h))),
+                        );
                         let _ = jtx.send(Job::Target(h));
                     }
                 }
@@ -1433,6 +1577,10 @@ pub fn main(args: &Args) -> ExitCode {
                     let _ = jtx.send(Job::Bar(h));
                 }
                 Ok(Ctl::Text(t)) => {
+                    trace::next_turn();
+                    first_heard = true;
+                    first_said = true;
+                    trace::hop(L::User, L::Bar, "gõ chữ", None, Some(t.len()), &t);
                     out.line('U', &t);
                     request = remember(Kind::User, None, &t, None);
                     if voice::is_stop(&t) {
@@ -1443,7 +1591,9 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                     if let Some(c) = &mut conn {
                         let _ = c.live.send(realtime::text_turn(&t, true));
+                        trace::hop(L::Core, L::Live, "gửi câu chữ", None, Some(t.len()), &t);
                     } else {
+                        trace::note(L::Core, L::Core, "giữ câu chữ, chờ phiên Live mở", &t);
                         // Say it when the session is up.
                         pending_text = Some(match pending_text.take() {
                             Some(p) => format!("{p}\n{t}"),
@@ -1457,8 +1607,14 @@ pub fn main(args: &Args) -> ExitCode {
         }
         while let Ok(n) = nrx.try_recv() {
             match n {
-                MicNews::Opened => out.line('N', "micro sẵn sàng"),
-                MicNews::Trouble(e) => out.line('E', &e),
+                MicNews::Opened => {
+                    trace::note(L::Mic, L::Core, "micro sẵn sàng", "");
+                    out.line('N', "micro sẵn sàng")
+                }
+                MicNews::Trouble(e) => {
+                    trace::note(L::Mic, L::Core, "micro lỗi", &e);
+                    out.line('E', &e)
+                }
             }
         }
 
@@ -1473,6 +1629,18 @@ pub fn main(args: &Args) -> ExitCode {
                         old.live.close();
                     }
                     conn = Some(Conn { live: l });
+                    trace::hop(
+                        L::Live,
+                        L::Core,
+                        if resumed {
+                            "phiên Live mở (nối tiếp)"
+                        } else {
+                            "phiên Live mở (mới)"
+                        },
+                        Some(connect_at.elapsed().as_secs_f64() * 1000.0),
+                        None,
+                        "",
+                    );
                     prior_user.clear();
                     fails = 0;
                     ever_ready = true;
@@ -1483,6 +1651,14 @@ pub fn main(args: &Args) -> ExitCode {
                 Ok(Err(e)) => {
                     connecting = None;
                     fails += 1;
+                    trace::hop(
+                        L::Live,
+                        L::Core,
+                        "mở phiên Live lỗi",
+                        Some(connect_at.elapsed().as_secs_f64() * 1000.0),
+                        None,
+                        &e,
+                    );
                     out.line('N', &format!("chưa mở được phiên Live: {e}"));
                     if !ever_ready && fails >= GIVE_UP {
                         out.line('M', &format!("fallback {e}"));
@@ -1500,16 +1676,29 @@ pub fn main(args: &Args) -> ExitCode {
             if let Some(c) = conn.take() {
                 c.live.close();
             }
+            trace::note(L::Core, L::Live, "đóng phiên để mở phiên mới (sau handoff)", "");
             conversation_start = Instant::now();
             checkpoint_asked = false;
         }
         if want && conn.is_none() && connecting.is_none() && !keys.is_empty() {
+            connect_at = Instant::now();
+            trace::note(
+                L::Core,
+                L::Live,
+                "mở phiên Live",
+                if handle.is_some() {
+                    "nối tiếp phiên cũ"
+                } else {
+                    "phiên mới"
+                },
+            );
             connecting = Some(connect(keys.clone(), fails as usize, handle.clone()));
         }
         if !want
             && since.elapsed() > IDLE_CLOSE
             && let Some(c) = conn.take()
         {
+            trace::note(L::Core, L::Live, "đóng phiên vì rảnh lâu", "");
             c.live.close();
         }
 
@@ -1530,6 +1719,14 @@ pub fn main(args: &Args) -> ExitCode {
                         &recent,
                         realtime::RECENT_BUDGET_CHARS,
                     );
+                    trace::hop(
+                        L::Memory,
+                        L::Live,
+                        "gửi gói nhớ (phiên mới)",
+                        None,
+                        Some(pack.len()),
+                        &pack,
+                    );
                     if let Err(e) = c.live.send(realtime::text_turn(&pack, false)) {
                         broke = Some(e);
                     }
@@ -1539,8 +1736,10 @@ pub fn main(args: &Args) -> ExitCode {
                 && let Some(t) = pending_text.take()
             {
                 if let Some(note) = pending_screen.take() {
+                    trace::hop(L::Core, L::Live, "ghi chú màn hình", None, Some(note.len()), &note);
                     let _ = c.live.send(realtime::text_turn(&note, false));
                 }
+                trace::hop(L::Core, L::Live, "gửi câu chữ đã giữ", None, Some(t.len()), &t);
                 if let Err(e) = c.live.send(realtime::text_turn(&t, true)) {
                     broke = Some(e);
                 }
@@ -1548,8 +1747,10 @@ pub fn main(args: &Args) -> ExitCode {
             if broke.is_none() && start_pending {
                 start_pending = false;
                 if let Some(note) = pending_screen.take() {
+                    trace::hop(L::Core, L::Live, "ghi chú màn hình", None, Some(note.len()), &note);
                     let _ = c.live.send(realtime::text_turn(&note, false));
                 }
+                trace::note(L::Core, L::Live, "báo bắt đầu nói (activityStart)", "");
                 if let Err(e) = c.live.send(live::activity_start()) {
                     broke = Some(e);
                 }
@@ -1557,12 +1758,22 @@ pub fn main(args: &Args) -> ExitCode {
             while broke.is_none() && !start_pending && (outbuf.len() >= CHUNK || (end_pending && !outbuf.is_empty())) {
                 let n = outbuf.len().min(CHUNK);
                 let part: Vec<i16> = outbuf.drain(..n).collect();
+                audio_sent += part.len() * 2;
                 if let Err(e) = c.live.send_audio(&part) {
                     broke = Some(e);
                 }
             }
             if broke.is_none() && end_pending && !start_pending && outbuf.is_empty() {
                 end_pending = false;
+                trace::hop(
+                    L::Core,
+                    L::Live,
+                    "gửi hết âm thanh + báo ngừng nói (activityEnd)",
+                    Some(audio_sent as f64 / 2.0 / voice::RATE as f64 * 1000.0),
+                    Some(audio_sent),
+                    "ms = độ dài giọng nói đã gửi",
+                );
+                audio_sent = 0;
                 if let Err(e) = c.live.end_audio() {
                     broke = Some(e);
                 }
@@ -1600,11 +1811,21 @@ pub fn main(args: &Args) -> ExitCode {
                 if state::confirm() == state::Confirm::Waiting {
                     continue;
                 }
+                frames_sent += 1;
+                trace::hop(
+                    L::Screen,
+                    L::Live,
+                    "gửi khung hình",
+                    None,
+                    Some(j.len()),
+                    &format!("khung thứ {frames_sent}"),
+                );
                 if let Err(e) = c.live.send(realtime::video(&j)) {
                     broke = Some(e);
                 }
             }
             if let Some(e) = broke {
+                trace::note(L::Live, L::Core, "mất kết nối Live", &e);
                 out.line('N', &format!("mất kết nối Live, nối lại: {e}"));
                 conn = None;
             }
@@ -1632,6 +1853,18 @@ pub fn main(args: &Args) -> ExitCode {
                     match o {
                         VadOut::Start(pre) => {
                             speaking = true;
+                            trace::next_turn();
+                            first_heard = true;
+                            first_said = true;
+                            speech_at = Instant::now();
+                            trace::hop(
+                                L::Mic,
+                                L::Core,
+                                "bắt đầu nói (VAD)",
+                                None,
+                                Some(pre.len() * 2),
+                                "kèm đoạn âm thanh ngay trước đó",
+                            );
                             // Waiting out the idle pace: the frame goes now.
                             last_frame = Instant::now() - FRAME_IDLE;
                             last_speech = Instant::now();
@@ -1660,6 +1893,14 @@ pub fn main(args: &Args) -> ExitCode {
                             if speaking {
                                 speaking = false;
                                 end_pending = true;
+                                trace::hop(
+                                    L::Mic,
+                                    L::Core,
+                                    "ngừng nói (VAD)",
+                                    Some(speech_at.elapsed().as_secs_f64() * 1000.0),
+                                    None,
+                                    "ms = thời gian nói",
+                                );
                             }
                         }
                     }
@@ -1677,6 +1918,7 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
+            trace::note(L::Mic, L::Core, "micro đã tắt", "");
             out.line('E', "micro đã tắt");
             return ExitCode::from(1);
         }
@@ -1686,7 +1928,10 @@ pub fn main(args: &Args) -> ExitCode {
             match m {
                 FromHands::Frames(r) => ring = Some(r),
                 FromHands::Screen(note) => pending_screen = Some(note),
-                FromHands::Line(l) => out.line('T', &l),
+                FromHands::Line(l) => {
+                    trace::note(L::Hands, L::Core, "tay báo", &l);
+                    out.line('T', &l)
+                }
                 FromHands::Region(r) => region = Some(r),
                 FromHands::Done {
                     id,
@@ -1696,11 +1941,21 @@ pub fn main(args: &Args) -> ExitCode {
                     image,
                     crop,
                 } => {
+                    let took = busy.as_ref().map(|(_, t, _)| t.elapsed().as_secs_f64() * 1000.0);
                     busy = None;
                     last_act = Instant::now();
+                    trace::hop(
+                        L::Hands,
+                        L::Core,
+                        &format!("{name} xong ({})", if ok { "ok" } else { "lỗi" }),
+                        took,
+                        None,
+                        &result,
+                    );
                     // The model sees the result of what it did at once.
                     last_frame_seq = 0;
                     if let (Some(j), Some(c)) = (&crop, &mut conn) {
+                        trace::hop(L::Core, L::Live, "gửi ảnh soi cận cảnh", None, Some(j.len()), "");
                         let _ = c.live.send(realtime::image_turn(&result, j));
                     }
                     remember(
@@ -1724,6 +1979,15 @@ pub fn main(args: &Args) -> ExitCode {
                         } else {
                             Scheduling::Interrupt
                         };
+                        let body = r.to_string();
+                        trace::hop(
+                            L::Core,
+                            L::Live,
+                            &format!("trả kết quả {name}"),
+                            None,
+                            Some(body.len()),
+                            &body,
+                        );
                         let _ = c.live.send(realtime::tool_response(&id, &name, r, when));
                     }
                 }
@@ -1731,6 +1995,7 @@ pub fn main(args: &Args) -> ExitCode {
         }
         // ---- the background task
         while let Ok(l) = trx.try_recv() {
+            trace::note(L::Task, L::Core, "việc nền báo", &l);
             out.line('T', &l);
         }
         if let Some(t) = &task
@@ -1744,6 +2009,14 @@ pub fn main(args: &Args) -> ExitCode {
                 t.started.elapsed().as_secs()
             );
             remember(Kind::Result, request, &note, None);
+            trace::hop(
+                L::Task,
+                L::Live,
+                "việc nền kết thúc",
+                Some(t.started.elapsed().as_secs_f64() * 1000.0),
+                None,
+                &note,
+            );
             if let Some(c) = &mut conn {
                 let _ = c.live.send(realtime::text_turn(&note, true));
             }
@@ -1786,6 +2059,14 @@ pub fn main(args: &Args) -> ExitCode {
                 },
             };
             remember(Kind::Action, request, &format!("{} {}", call.name, call.args), None);
+            trace::hop(
+                L::Core,
+                L::Hands,
+                &format!("giao {}", call.name),
+                None,
+                None,
+                &call.args.to_string(),
+            );
             if jtx.send(job).is_ok() {
                 busy = Some((call, Instant::now(), false));
             }
@@ -1802,6 +2083,7 @@ pub fn main(args: &Args) -> ExitCode {
         let polled = c.live.poll_raw(&mut raw);
         let mut events: Vec<AgentEvent> = raw.iter().flat_map(|r| realtime::parse(r)).collect();
         if let Err(e) = polled {
+            trace::note(L::Live, L::Core, "phiên Live đóng", &e);
             out.line('N', &format!("phiên Live đóng: {e}"));
             conn = None;
             events.push(AgentEvent::TurnDone);
@@ -1817,7 +2099,12 @@ pub fn main(args: &Args) -> ExitCode {
                     if text.trim().is_empty() {
                         continue;
                     }
+                    if first_heard {
+                        first_heard = false;
+                        trace::note(L::Live, L::Core, "chữ nghe được đầu tiên", text);
+                    }
                     if final_ {
+                        trace::note(L::Live, L::Core, "nghe được (chốt)", text);
                         heard.commit(text);
                     } else {
                         heard.interim(text);
@@ -1838,6 +2125,10 @@ pub fn main(args: &Args) -> ExitCode {
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
                     }
+                    if first_said {
+                        first_said = false;
+                        trace::note(L::Live, L::Core, "Yui bắt đầu trả lời", &t);
+                    }
                     said.push_str(&t);
                     out.line('Y', said.trim());
                     // Long answers: show each finished sentence.
@@ -1849,6 +2140,17 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                 }
                 AgentEvent::TurnDone | AgentEvent::Interrupted => {
+                    trace::note(
+                        L::Live,
+                        L::Core,
+                        if matches!(e, AgentEvent::Interrupted) {
+                            "Yui bị ngắt lời"
+                        } else {
+                            "Yui xong lượt"
+                        },
+                        said.trim(),
+                    );
+                    first_said = true;
                     if !heard.is_empty() && !speaking {
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
@@ -1862,12 +2164,29 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 AgentEvent::Call(call) => {
                     since = Instant::now();
+                    trace::hop(
+                        L::Live,
+                        L::Core,
+                        &format!("gọi tool {}", call.name),
+                        None,
+                        None,
+                        &call.args.to_string(),
+                    );
                     if !heard.is_empty() && !speaking {
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
                     }
                     let Some(c) = conn.as_mut() else { break };
                     let reply = |c: &mut Conn, r: Value, when| {
+                        let body = r.to_string();
+                        trace::hop(
+                            L::Core,
+                            L::Live,
+                            &format!("trả kết quả {}", call.name),
+                            None,
+                            Some(body.len()),
+                            &body,
+                        );
                         let _ = c.live.send(realtime::tool_response(&call.id, &call.name, r, when));
                     };
                     if heard_stop && call.name != "notes" && call.name != "handoff" {
@@ -1892,6 +2211,7 @@ pub fn main(args: &Args) -> ExitCode {
                         }
                         "say" => {
                             let t = call.arg("text");
+                            trace::note(L::Core, L::Overlay, "hiện chữ (say)", &t);
                             layer1::say(&t);
                             remember(Kind::Yui, request, &t, None);
                             reply(c, json!({ "result": "đã hiện", "ok": true }), Scheduling::Silent);
@@ -1948,12 +2268,14 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                 }
                 AgentEvent::Cancel(ids) => {
+                    trace::note(L::Live, L::Core, "huỷ tool", &format!("{ids:?}"));
                     queue.retain(|c| !ids.contains(&c.id));
                     if busy.as_ref().is_some_and(|(c, _, _)| ids.contains(&c.id)) {
                         barge.store(true, Ordering::SeqCst);
                     }
                 }
                 AgentEvent::GoAway(left) => {
+                    trace::note(L::Live, L::Core, "phiên sắp đóng (GoAway)", &left.to_string());
                     out.line('N', &format!("phiên Live sắp đóng ({left}), nối lại"));
                     if connecting.is_none() {
                         connecting = Some(connect(keys.clone(), 0, handle.clone()));
@@ -1964,12 +2286,16 @@ pub fn main(args: &Args) -> ExitCode {
                     let old = conversation_start.elapsed().as_secs() > realtime::CHECKPOINT_SECS;
                     if (n > realtime::CHECKPOINT_TOKENS || old) && !checkpoint_asked {
                         checkpoint_asked = true;
+                        trace::note(L::Core, L::Live, "nhắc lưu handoff (phiên dài)", &format!("{n} token"));
                         if let Some(c) = conn.as_mut() {
                             let _ = c.live.send(realtime::text_turn(realtime::CHECKPOINT_ASK, true));
                         }
                     }
                 }
-                AgentEvent::Error(m) => out.line('N', &format!("Live báo lỗi: {m}")),
+                AgentEvent::Error(m) => {
+                    trace::note(L::Live, L::Core, "Live báo lỗi", &m);
+                    out.line('N', &format!("Live báo lỗi: {m}"))
+                }
             }
         }
     }

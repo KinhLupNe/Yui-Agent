@@ -17,6 +17,7 @@ pub mod motion;
 pub mod refs;
 pub mod stream;
 pub mod table;
+pub mod trace;
 pub mod typing;
 pub mod verify;
 pub mod voice;
