@@ -39,6 +39,19 @@ pub fn set_control(c: Control) {
     CONTROL.store(c as u8, Ordering::SeqCst);
 }
 
+/// Set while a command line runs. The user's own mouse and keyboard pause
+/// Yui only then: while the model thinks they are free to use the
+/// computer.
+static ACTING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_acting(on: bool) {
+    ACTING.store(on, Ordering::SeqCst);
+}
+
+pub fn acting() -> bool {
+    ACTING.load(Ordering::SeqCst)
+}
+
 /// Pause only from Driving (a pause never undoes a stop).
 pub fn pause() {
     let _ = CONTROL.compare_exchange(

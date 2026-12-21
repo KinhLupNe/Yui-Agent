@@ -204,7 +204,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
     }
     // Every (model, key) slot, best model first, each key in turn.
     let marks = busy_marks();
-    let mut planners = free_first(brain.slots(&planners), &marks);
+    let all_slots = brain.slots(&planners);
+    let mut planners = free_first(all_slots.clone(), &marks);
     let decider_model = free_first(
         brain.slots(&[model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL)]),
         &marks,
@@ -446,7 +447,17 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             &mut |m, e, ms| {
                 s_notes.push(format!("planner {m} lỗi sau {ms:.0} ms: {e}"));
                 if Gemini::worth_another(e) {
-                    busy_now.push((m.to_string(), Gemini::quota_wait(e).unwrap_or(BUSY_SECS)));
+                    match Gemini::quota_wait(e) {
+                        // This key's quota on this model.
+                        Some(secs) => busy_now.push((m.to_string(), secs)),
+                        // The model itself is overloaded: on every key.
+                        None => {
+                            let bare = gemini::split_slot(m).0;
+                            for p in all_slots.iter().filter(|p| gemini::split_slot(p).0 == bare) {
+                                busy_now.push((p.clone(), BUSY_SECS));
+                            }
+                        }
+                    }
                 }
             },
         );

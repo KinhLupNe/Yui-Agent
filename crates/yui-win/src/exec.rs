@@ -34,6 +34,10 @@ use yui_core::table::{self, Element};
 use yui_core::typing::{self, Method};
 use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
 
+/// Before an action, the user must have left mouse and keyboard alone this
+/// long, or Yui pauses instead of fighting them for the computer.
+const TOUCH_QUIET_MS: u64 = 1500;
+
 /// Once per process: DPI awareness, COM on this thread, the user-takeover
 /// hooks, the pointer layer, and the guards that let go of everything on
 /// Ctrl+C or a panic.
@@ -403,7 +407,12 @@ impl Session {
         self.cmd_text = line.source.clone();
         self.effect = false;
         self.emit(Stage::Received, None, None, None);
-        let r = self.gate(&line.command).and_then(|_| self.line(&line.command));
+        let r = self.ready(&line.command).and_then(|_| {
+            state::set_acting(true);
+            let r = self.gate(&line.command).and_then(|_| self.line(&line.command));
+            state::set_acting(false);
+            r
+        });
         match r {
             Ok(r) => Step::Ok(r),
             Err(Fail::Halt(Halt::Paused)) => {
@@ -567,6 +576,23 @@ impl Session {
             }),
         );
         result
+    }
+
+    /// Before a line with an effect: the user may have used the computer
+    /// while the model was thinking. Still busy with it (input in the last
+    /// TOUCH_QUIET_MS) means pause; otherwise bring the target back in front.
+    fn ready(&mut self, cmd: &Command) -> Result<(), Fail> {
+        if !cmd.has_effect() {
+            return Ok(());
+        }
+        if hook::ms_since_touch() < TOUCH_QUIET_MS {
+            state::pause();
+            return Err(Fail::Halt(Halt::Paused));
+        }
+        if focus::foreground() != self.target {
+            focus::focus(self.target).map_err(Fail::Error)?;
+        }
+        Ok(())
     }
 
     /// Let a paused session drive again (the user said so).

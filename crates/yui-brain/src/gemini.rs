@@ -379,7 +379,15 @@ impl Gemini {
         on_fail: &mut dyn FnMut(&str, &str, f64),
     ) -> Result<(String, Timing), String> {
         let mut errors = Vec::new();
+        // An overload or timeout is the model's, not the key's: its other
+        // keys are skipped. Only a used-up quota moves on to the next key.
+        let mut overloaded: Vec<&str> = Vec::new();
         for (i, model) in models.iter().enumerate() {
+            let bare = split_slot(model).0;
+            let last = i + 1 == models.len();
+            if overloaded.contains(&bare) && !last {
+                continue;
+            }
             let mut got_text = false;
             let t0 = Instant::now();
             let mut relay = |t: &str| {
@@ -390,7 +398,9 @@ impl Gemini {
                 Ok(t) => return Ok((model.clone(), t)),
                 Err(e) => {
                     on_fail(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
-                    let last = i + 1 == models.len();
+                    if Self::quota_wait(&e).is_none() {
+                        overloaded.push(bare);
+                    }
                     if got_text || last || !Self::worth_another(&e) {
                         if errors.is_empty() {
                             return Err(e);
