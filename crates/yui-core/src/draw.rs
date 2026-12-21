@@ -145,6 +145,12 @@ pub enum Shape {
         r: i32,
         color: Option<String>,
     },
+    /// `circle #N`: a hand-drawn oval around the element, following it.
+    Oval {
+        on: u32,
+        label: Option<String>,
+        color: Option<String>,
+    },
     Line {
         x1: i32,
         y1: i32,
@@ -214,7 +220,7 @@ impl Shape {
     pub fn verb(&self) -> &'static str {
         match self {
             Shape::Box { .. } => "box",
-            Shape::Circle { .. } => "circle",
+            Shape::Circle { .. } | Shape::Oval { .. } => "circle",
             Shape::Line { .. } => "line",
             Shape::Arrow { .. } => "arrow",
             Shape::Step { .. } => "step",
@@ -231,6 +237,7 @@ impl Shape {
         match self {
             Shape::Box { color, .. }
             | Shape::Circle { color, .. }
+            | Shape::Oval { color, .. }
             | Shape::Line { color, .. }
             | Shape::Arrow { color, .. }
             | Shape::Step { color, .. }
@@ -260,6 +267,7 @@ impl fmt::Display for Shape {
                 Anchor::Rect { x, y, w, h } => write!(f, "box {x} {y} {w} {h}{}", opt(label)),
             },
             Shape::Circle { x, y, r, .. } => write!(f, "circle {x} {y} {r}"),
+            Shape::Oval { on, label, .. } => write!(f, "circle #{on}{}", opt(label)),
             Shape::Line { x1, y1, x2, y2, .. } => write!(f, "line {x1} {y1} {x2} {y2}"),
             Shape::Arrow {
                 x1, y1, x2, y2, label, ..
@@ -468,7 +476,15 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 color,
             }
         }
-        _ if element.is_some() => return Err(format!("{verb}: chỉ box và step nhận #N")),
+        "circle" if element.is_some() => {
+            need(0)?;
+            Shape::Oval {
+                on: element.unwrap_or(1),
+                label,
+                color,
+            }
+        }
+        _ if element.is_some() => return Err(format!("{verb}: chỉ box, circle và step nhận #N")),
         "circle" => {
             no_label(&label)?;
             let v = need(3)?;
@@ -635,6 +651,9 @@ pub struct Placed {
 pub struct Scene {
     shapes: Vec<Placed>,
     next_id: u32,
+    /// Shapes fade by themselves this long after they appear (Live mode);
+    /// None keeps them until erased.
+    pub draw_ttl_ms: Option<f64>,
 }
 
 impl Scene {
@@ -642,6 +661,7 @@ impl Scene {
         Scene {
             shapes: Vec::new(),
             next_id: 1,
+            draw_ttl_ms: None,
         }
     }
 
@@ -668,7 +688,7 @@ impl Scene {
             shape,
             born_ms: now_ms,
             dying_ms: None,
-            ttl_ms: None,
+            ttl_ms: self.draw_ttl_ms,
         });
         Ok(id)
     }
@@ -935,6 +955,23 @@ pub fn segment(c: &mut Canvas, a: (f64, f64), b: (f64, f64), width: f64, col: Rg
     });
 }
 
+/// The points of a hand-drawn oval: it starts up-left, goes once round a
+/// little unevenly and overshoots its start, like a pen circling a word.
+pub fn oval(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<(f64, f64)> {
+    let n = 72;
+    let start = -2.0_f64;
+    let turn = std::f64::consts::TAU * 1.08;
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let a = start + turn * t;
+            // Slightly wider at the end of the loop, so the ends do not meet.
+            let k = 1.0 + 0.06 * t + 0.015 * (3.0 * a).sin();
+            (cx + rx * k * a.cos(), cy + ry * k * a.sin())
+        })
+        .collect()
+}
+
 /// A polyline drawn as one stroke: each pixel takes its strongest coverage
 /// once, so joints are not darker than the rest.
 fn polyline(c: &mut Canvas, pts: &[(f64, f64)], width: f64, col: Rgba) {
@@ -1055,7 +1092,35 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
         }
         Shape::Circle { x, y, r, .. } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
-            c.ring(cx, cy, *r as f64 * s.zoom(), width, col);
+            let r = *r as f64 * s.zoom();
+            // A white halo under the ink keeps it readable on any background.
+            c.ring(
+                cx,
+                cy,
+                r,
+                width * 1.4 + 3.0 * k,
+                crate::art::WHITE.with_alpha(alpha * 0.55),
+            );
+            c.ring(cx, cy, r, width * 1.4, col);
+        }
+        Shape::Oval { on, label, .. } => {
+            let Some((x, y, w, h)) = s.element(*on) else { return };
+            let pts = oval(
+                x + w / 2.0,
+                y + h / 2.0,
+                w / 2.0 + (10.0 * k).max(w * 0.12),
+                h / 2.0 + (8.0 * k).max(h * 0.3),
+            );
+            polyline(
+                c,
+                &pts,
+                width * 1.4 + 3.0 * k,
+                crate::art::WHITE.with_alpha(alpha * 0.55),
+            );
+            polyline(c, &pts, width * 1.4, col);
+            if let Some(l) = label {
+                chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(shape.color()));
+            }
         }
         Shape::Line { x1, y1, x2, y2, .. } => {
             segment(
@@ -1472,7 +1537,8 @@ mod tests {
         assert!(bad("label", "1 2").contains("thiếu chữ"));
         assert!(bad("arrow", "5 5 5 5").contains("trùng"));
         assert!(bad("line", "1 2 3 4 magenta").contains("không hiểu"));
-        assert!(bad("circle", "#2").contains("chỉ box"));
+        assert!(matches!(ok("circle", "#2 \"đây\""), Shape::Oval { on: 2, .. }));
+        assert!(bad("line", "#2").contains("chỉ box"));
         assert!(bad("pen", "1 2 3").contains("cặp"));
         assert!(bad("step", "0 1 1").contains("1 tới 99"));
     }

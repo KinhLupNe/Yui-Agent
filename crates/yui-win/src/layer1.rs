@@ -92,7 +92,8 @@ pub fn add(shape: Shape) -> Result<u32, String> {
                 at: draw::Anchor::Element(n),
                 ..
             }
-            | Shape::Step { on: Some(n), .. } => Some(n),
+            | Shape::Step { on: Some(n), .. }
+            | Shape::Oval { on: n, .. } => Some(n),
             _ => None,
         };
         if let Some(n) = on
@@ -106,6 +107,11 @@ pub fn add(shape: Shape) -> Result<u32, String> {
         l.version += 1;
         Ok(id)
     })
+}
+
+/// Shapes fade by themselves this long after they appear (None: they stay).
+pub fn set_draw_ttl(ms: Option<f64>) {
+    with(|l| l.scene.draw_ttl_ms = ms);
 }
 
 pub fn erase(id: u32) -> Result<(), String> {

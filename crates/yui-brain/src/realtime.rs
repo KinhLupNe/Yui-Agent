@@ -65,7 +65,7 @@ open "Chrome" | open "https://example.com" | wait 500
 confirm "what you are about to do" (before anything irreversible)
 COMMANDS for draw
 point T "label" | box T "label" | circle T | step K T "label" | label T "text" | card T "text" | erase @id | clear
-"khoanh tròn" means circle; "khoanh"/"đóng khung" means box.
+"khoanh tròn" means circle; "khoanh"/"đóng khung" means box. Circle small things (a button, an icon, a word); for a whole window or panel use box. Drawings fade by themselves after about 20 s.
 When the user says "tắt", "xoá", "bỏ đi" (or similar) while your drawings are on screen, they mean the drawings: draw "clear". Do not close any app for that.
 NAMES: speech often mishears names ("cloud" for "Claude", "crôm" for "Chrome"). If a name you heard is not on screen, take the name on screen that sounds closest and say which one you chose.
 T is #N, @"description" or @"t1". Quote text with "..." and escape a quote as \"."#;
