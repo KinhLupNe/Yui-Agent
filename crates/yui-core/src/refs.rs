@@ -72,6 +72,58 @@ fn words(s: &str) -> Vec<String> {
 /// description is in the row's name (or role), and only one row fits best.
 /// Rows are (id, role, name).
 pub fn match_row(desc: &str, rows: &[(u32, &str, &str)]) -> Option<u32> {
+    // Words as written first; then words that sound alike, because speech
+    // gets names wrong ("cloud" for "Claude").
+    pick_row(desc, rows, |a, b| a == b).or_else(|| pick_row(desc, rows, sounds_like))
+}
+
+/// The consonants of a word after its first letter, doubled ones once:
+/// "claude" and "cloud" both give "cld".
+fn skeleton(w: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in w.chars().enumerate() {
+        let vowel = "aeiouyàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ".contains(c);
+        if (i == 0 || !vowel) && !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Edits (insert, delete, change) from one word to the other.
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut prev = row[0];
+        row[0] = i;
+        for j in 1..=b.len() {
+            let cur = row[j];
+            row[j] = (prev + usize::from(a[i - 1] != b[j - 1]))
+                .min(row[j] + 1)
+                .min(row[j - 1] + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Two words that a listener could take for each other. Short words must
+/// be written the same.
+fn sounds_like(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (la, lb) = (a.chars().count(), b.chars().count());
+    if la < 4 || lb < 4 || a.chars().next() != b.chars().next() {
+        return false;
+    }
+    let sa = skeleton(a);
+    (sa.chars().count() >= 3 && sa == skeleton(b)) || distance(a, b) <= 1
+}
+
+fn pick_row(desc: &str, rows: &[(u32, &str, &str)], same: impl Fn(&str, &str) -> bool) -> Option<u32> {
     let want: Vec<String> = words(desc)
         .into_iter()
         .filter(|w| !KIND_WORDS.contains(&w.as_str()))
@@ -87,12 +139,13 @@ pub fn match_row(desc: &str, rows: &[(u32, &str, &str)]) -> Option<u32> {
             continue;
         }
         let role_w = words(role);
-        let hit = want.iter().filter(|w| have.contains(w) || role_w.contains(w)).count();
+        let has = |list: &[String], w: &str| list.iter().any(|h| same(w, h));
+        let hit = want.iter().filter(|w| has(&have, w) || has(&role_w, w)).count();
         if hit < want.len() {
             continue;
         }
         // Prefer the name that says the least besides the description.
-        let extra = have.iter().filter(|w| !want.contains(w)).count();
+        let extra = have.iter().filter(|h| !want.iter().any(|w| same(w, h))).count();
         let score = 1.0 / (1.0 + extra as f32);
         match best {
             Some((_, s, _)) if (score - s).abs() < 1e-6 => tie = true,
@@ -132,6 +185,18 @@ pub fn substitute(line: &str, refs: &[Ref], with: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misheard_names_still_match() {
+        let rows = [(1, "button", "Claude"), (2, "button", "Chrome"), (3, "tab", "Cài đặt")];
+        assert_eq!(match_row("cloud", &rows), Some(1));
+        assert_eq!(match_row("nút cloud", &rows), Some(1));
+        assert_eq!(match_row("chrome", &rows), Some(2));
+        // Short words are not guessed.
+        assert_eq!(match_row("tab", &[(1, "x", "tap"), (2, "x", "tip")]), None);
+        assert!(!sounds_like("chrome", "claude"));
+        assert_eq!(skeleton("claude"), "cld");
+    }
 
     #[test]
     fn finds_refs_outside_quotes() {

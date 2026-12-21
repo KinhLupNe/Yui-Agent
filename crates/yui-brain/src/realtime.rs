@@ -64,7 +64,10 @@ type "one line" | type T "text" (fills field T) | press Ctrl+L | press Enter
 open "Chrome" | open "https://example.com" | wait 500
 confirm "what you are about to do" (before anything irreversible)
 COMMANDS for draw
-point T "label" | box T "label" | step K T "label" | label T "text" | card T "text" | erase @id | clear
+point T "label" | box T "label" | circle T | step K T "label" | label T "text" | card T "text" | erase @id | clear
+"khoanh tròn" means circle; "khoanh"/"đóng khung" means box.
+When the user says "tắt", "xoá", "bỏ đi" (or similar) while your drawings are on screen, they mean the drawings: draw "clear". Do not close any app for that.
+NAMES: speech often mishears names ("cloud" for "Claude", "crôm" for "Chrome"). If a name you heard is not on screen, take the name on screen that sounds closest and say which one you chose.
 T is #N, @"description" or @"t1". Quote text with "..." and escape a quote as \"."#;
 
 /// A tool parameter of type string.
@@ -89,7 +92,7 @@ pub fn tools() -> Value {
           json!({ "target": s("what to find, e.g. 'nút Gửi' or 'ô tìm kiếm của YouTube'") }), &["target"]),
         f("check", "Ask a yes/no question about the screen as it is now (after the last action).",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
-        f("draw", "Show things on screen without acting: point, box, step, label, card, erase, clear.",
+        f("draw", "Show things on screen without acting: point, box, circle, step, label, card, erase, clear.",
           json!({ "lines": s("draw lines, one per line") }), &["lines"]),
         f("say", "Show a short text on the screen for the user to read (a link, a number, a code).",
           json!({ "text": s("the text") }), &["text"]),

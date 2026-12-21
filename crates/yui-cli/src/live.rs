@@ -277,13 +277,54 @@ impl Hands {
         Ok(Place::Point(x, y))
     }
 
+    /// `circle T` ("khoanh tròn"): a ring around a control or a place, in
+    /// image pixels. A label after it is dropped (circles carry none).
+    fn circle_line(&mut self, line: &str) -> Result<String, String> {
+        let rest = line.trim_start()[6..].trim();
+        let rs = refs::refs(line);
+        let place = if let Some(r) = rs.first() {
+            self.resolve_place(&r.text)?
+        } else if let Some(n) = rest.strip_prefix('#') {
+            let id: u32 = n
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .ok_or("circle: #N không hợp lệ")?;
+            Place::Row(id)
+        } else {
+            // Already numbers: x y r.
+            return Ok(line.to_string());
+        };
+        let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
+        let (x, y, r) = match place {
+            Place::Point(x, y) => (x, y, 40),
+            Place::Row(id) => {
+                let e = s
+                    .table
+                    .iter()
+                    .find(|e| e.id == id)
+                    .ok_or(format!("không có #{id} trong bảng"))?;
+                let (x0, y0) = s.frame.to_image(e.rect.x as f64, e.rect.y as f64);
+                let (x1, y1) = s
+                    .frame
+                    .to_image((e.rect.x + e.rect.w) as f64, (e.rect.y + e.rect.h) as f64);
+                let r = (x1.saturating_sub(x0)).max(y1.saturating_sub(y0)) / 2 + 10;
+                ((x0 + x1) / 2, (y0 + y1) / 2, r.clamp(16, 400))
+            }
+        };
+        Ok(format!("circle {x} {y} {r}"))
+    }
+
     /// Turn `@"..."` into `#N` or a point.
     fn resolve_line(&mut self, line: &str) -> Result<String, String> {
+        let verb = line.split_whitespace().next().unwrap_or("").to_lowercase();
+        if verb == "circle" {
+            return self.circle_line(line);
+        }
         let rs = refs::refs(line);
         if rs.is_empty() {
             return Ok(line.to_string());
         }
-        let verb = line.split_whitespace().next().unwrap_or("").to_lowercase();
         let mut with = Vec::new();
         for r in &rs {
             with.push(match self.resolve_place(&r.text)? {
