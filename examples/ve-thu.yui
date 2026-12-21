@@ -1,0 +1,13 @@
+// Thử lớp vẽ (giai đoạn 3). Tọa độ là pixel trên ảnh 1280 px của màn hình.
+// Chạy: yui run examples\ve-thu.yui --target notepad
+// Hình hiện tới khi bấm Esc (hoặc 30 giây).
+box 80 60 360 120 "Khung có nhãn"
+circle 640 200 60 red
+line 500 380 760 380 green
+arrow 900 120 700 320 "Mũi tên cong"
+step 1 120 300 "Bước một"
+step 2 120 360 "Bước hai" blue
+label 820 420 "Nhãn ngắn" yellow
+card 360 460 "Ô kính: mẹo nhỏ của Yui"
+pen 900 500 20 -10 20 10 20 -10 20 10 20 -10
+point 640,360 "Yui chỉ ở đây"
