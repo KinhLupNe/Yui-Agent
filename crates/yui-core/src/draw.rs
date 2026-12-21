@@ -38,6 +38,92 @@ pub const MAX_PEN_POINTS: usize = 400;
 /// Stroke width at 100% scale, in physical pixels (design 7.2).
 const STROKE: f64 = 3.0;
 
+/// Text sizes (design UI 2.2), in points at 100 % scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Level {
+    LargeTitle,
+    Title1,
+    Title2,
+    Title3,
+    Headline,
+    #[default]
+    Callout,
+    Subheadline,
+    Footnote,
+    Caption1,
+    Caption2,
+}
+
+impl Level {
+    pub const ALL: [(&'static str, Level); 10] = [
+        ("largetitle", Level::LargeTitle),
+        ("title1", Level::Title1),
+        ("title2", Level::Title2),
+        ("title3", Level::Title3),
+        ("headline", Level::Headline),
+        ("callout", Level::Callout),
+        ("subheadline", Level::Subheadline),
+        ("footnote", Level::Footnote),
+        ("caption1", Level::Caption1),
+        ("caption2", Level::Caption2),
+    ];
+
+    pub fn parse(w: &str) -> Option<Level> {
+        let w = w.to_ascii_lowercase();
+        Level::ALL.iter().find(|(n, _)| *n == w).map(|(_, l)| *l)
+    }
+
+    pub fn name(self) -> &'static str {
+        Level::ALL
+            .iter()
+            .find(|(_, l)| *l == self)
+            .map_or("callout", |(n, _)| n)
+    }
+
+    /// (points, bold by default)
+    pub fn metrics(self) -> (f64, bool) {
+        match self {
+            Level::LargeTitle => (34.0, true),
+            Level::Title1 => (28.0, true),
+            Level::Title2 => (22.0, true),
+            Level::Title3 => (20.0, false),
+            Level::Headline => (17.0, true),
+            Level::Callout => (16.0, false),
+            Level::Subheadline => (15.0, false),
+            Level::Footnote => (13.0, false),
+            Level::Caption1 => (12.0, false),
+            Level::Caption2 => (11.0, false),
+        }
+    }
+}
+
+/// A text size and whether it is emphasized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Style {
+    pub level: Level,
+    pub bold: bool,
+}
+
+impl Style {
+    /// (points, bold)
+    pub fn font(self) -> (f64, bool) {
+        let (pt, b) = self.level.metrics();
+        (pt, b || self.bold)
+    }
+
+    fn words(self) -> String {
+        let mut w = String::new();
+        if self.level != Level::Callout {
+            w.push(' ');
+            w.push_str(self.level.name());
+        }
+        if self.bold {
+            w.push_str(" bold");
+        }
+        w
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Anchor {
     /// `#N`: follows the element of the table.
@@ -92,7 +178,10 @@ pub enum Shape {
     Card {
         x: i32,
         y: i32,
+        /// Wrap width in image pixels (one line when None).
+        w: Option<i32>,
         text: String,
+        style: Style,
     },
     Pen {
         x: i32,
@@ -100,6 +189,25 @@ pub enum Shape {
         steps: Vec<(i32, i32)>,
         color: Option<String>,
     },
+    /// Text on the screen, with a soft shadow; wrapped at `w` when given.
+    Text {
+        x: i32,
+        y: i32,
+        w: Option<i32>,
+        text: String,
+        style: Style,
+        color: Option<String>,
+    },
+    /// A frosted glass panel, to put text on or group notes.
+    Platter {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        color: Option<String>,
+    },
+    /// What Yui says, as a caption at the bottom of the screen, typed out.
+    Caption { text: String },
 }
 
 impl Shape {
@@ -113,6 +221,9 @@ impl Shape {
             Shape::Label { .. } => "label",
             Shape::Card { .. } => "card",
             Shape::Pen { .. } => "pen",
+            Shape::Text { .. } => "text",
+            Shape::Platter { .. } => "platter",
+            Shape::Caption { .. } => "caption",
         }
     }
 
@@ -124,8 +235,10 @@ impl Shape {
             | Shape::Arrow { color, .. }
             | Shape::Step { color, .. }
             | Shape::Label { color, .. }
-            | Shape::Pen { color, .. } => color.as_deref(),
-            Shape::Card { .. } => None,
+            | Shape::Pen { color, .. }
+            | Shape::Text { color, .. }
+            | Shape::Platter { color, .. } => color.as_deref(),
+            Shape::Card { .. } | Shape::Caption { .. } => None,
         }
     }
 
@@ -156,7 +269,18 @@ impl fmt::Display for Shape {
             } => write!(f, "step {k} #{n}{}", opt(label)),
             Shape::Step { k, x, y, label, .. } => write!(f, "step {k} {x} {y}{}", opt(label)),
             Shape::Label { x, y, text, .. } => write!(f, "label {x} {y} {}", quote(text)),
-            Shape::Card { x, y, text } => write!(f, "card {x} {y} {}", quote(text)),
+            Shape::Card { x, y, w, text, style } => match w {
+                Some(w) => write!(f, "card {x} {y} {w} {}{}", quote(text), style.words()),
+                None => write!(f, "card {x} {y} {}{}", quote(text), style.words()),
+            },
+            Shape::Text {
+                x, y, w, text, style, ..
+            } => match w {
+                Some(w) => write!(f, "text {x} {y} {w} {}{}", quote(text), style.words()),
+                None => write!(f, "text {x} {y} {}{}", quote(text), style.words()),
+            },
+            Shape::Platter { x1, y1, x2, y2, .. } => write!(f, "platter {x1} {y1} {x2} {y2}"),
+            Shape::Caption { text } => write!(f, "say {}", quote(text)),
             Shape::Pen { x, y, steps, .. } => {
                 write!(f, "pen {x} {y}")?;
                 for (dx, dy) in steps {
@@ -180,7 +304,9 @@ pub fn parse_color(s: &str) -> Option<Rgba> {
         "green" | "xanhla" => Some(Rgba::rgb(34, 197, 94, 1.0)),
         "blue" | "xanh" => Some(Rgba::rgb(59, 130, 246, 1.0)),
         "yellow" | "vang" => Some(crate::art::AMBER),
-        "white" | "trang" => Some(crate::art::WHITE),
+        "white" | "trang" | "primary" => Some(crate::art::WHITE),
+        "secondary" => Some(Rgba::rgb(255, 255, 255, 0.72)),
+        "orange" | "cam" => Some(Rgba::rgb(249, 115, 22, 1.0)),
         "black" | "den" => Some(Rgba::rgb(17, 17, 17, 1.0)),
         _ => None,
     };
@@ -229,6 +355,8 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
     let mut strings: Vec<&str> = Vec::new();
     let mut element: Option<u32> = None;
     let mut color: Option<String> = None;
+    let mut style = Style::default();
+    let mut styled = false;
     for (i, a) in args.iter().enumerate() {
         match a {
             Arg::Str(s) => {
@@ -258,13 +386,30 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 }
                 nums.push(w);
             }
+            Arg::Word(w)
+                if Level::parse(w).is_some() || matches!(w.to_ascii_lowercase().as_str(), "bold" | "emphasized") =>
+            {
+                if let Some(l) = Level::parse(w) {
+                    style.level = l;
+                } else {
+                    style.bold = true;
+                }
+                styled = true;
+            }
             Arg::Word(w) => {
                 if parse_color(w).is_none() {
                     return Err(format!(
                         "{verb}: không hiểu \"{w}\" (màu: accent, red, green, blue, yellow, white, #RRGGBB)"
                     ));
                 }
-                if i + 1 != args.len() {
+                // A colour (and a text style) come after the numbers and text.
+                let rest_ok = args[i + 1..].iter().all(|a| match a {
+                    Arg::Word(w) => {
+                        Level::parse(w).is_some() || matches!(w.to_ascii_lowercase().as_str(), "bold" | "emphasized")
+                    }
+                    Arg::Str(_) => false,
+                });
+                if !rest_ok {
                     return Err(format!("{verb}: màu phải đứng cuối"));
                 }
                 color = Some(w.to_ascii_lowercase());
@@ -272,6 +417,9 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
         }
     }
     let label = strings.first().map(|s| text(s, verb)).transpose()?;
+    if styled && !matches!(verb, "card" | "text") {
+        return Err(format!("{verb}: cỡ chữ chỉ dùng cho text và card"));
+    }
     let need = |n: usize| -> Result<Vec<i32>, String> {
         if nums.len() != n {
             return Err(format!("{verb}: cần {n} số, có {}", nums.len()));
@@ -373,27 +521,64 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 color,
             }
         }
-        "label" | "card" => {
-            let v = need(2)?;
+        "card" | "text" => {
+            let v = match nums.len() {
+                3 => need(3)?,
+                _ => need(2)?,
+            };
             let Some(t) = label else {
                 return Err(format!("{verb}: thiếu chữ trong ngoặc kép"));
             };
-            if verb == "label" {
-                Shape::Label {
-                    x: v[0],
-                    y: v[1],
-                    text: t,
-                    color,
-                }
-            } else {
+            let w = v.get(2).copied();
+            if w.is_some_and(|w| w < 40) {
+                return Err(format!("{verb}: bề rộng tối thiểu 40"));
+            }
+            if verb == "card" {
                 if color.is_some() {
                     return Err("card: không nhận màu".into());
                 }
                 Shape::Card {
                     x: v[0],
                     y: v[1],
+                    w,
                     text: t,
+                    style,
                 }
+            } else {
+                Shape::Text {
+                    x: v[0],
+                    y: v[1],
+                    w,
+                    text: t,
+                    style,
+                    color,
+                }
+            }
+        }
+        "platter" => {
+            no_label(&label)?;
+            let v = need(4)?;
+            if v[2] - v[0] < 8 || v[3] - v[1] < 8 {
+                return Err("platter: cần 2 góc X1 Y1 X2 Y2, góc thứ hai ở dưới bên phải".into());
+            }
+            Shape::Platter {
+                x1: v[0],
+                y1: v[1],
+                x2: v[2],
+                y2: v[3],
+                color,
+            }
+        }
+        "label" => {
+            let v = need(2)?;
+            let Some(t) = label else {
+                return Err(format!("{verb}: thiếu chữ trong ngoặc kép"));
+            };
+            Shape::Label {
+                x: v[0],
+                y: v[1],
+                text: t,
+                color,
             }
         }
         "pen" => {
@@ -418,7 +603,18 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
 }
 
 /// Verbs that draw.
-pub const VERBS: [&str; 8] = ["box", "circle", "line", "arrow", "step", "label", "card", "pen"];
+pub const VERBS: [&str; 10] = [
+    "box", "circle", "line", "arrow", "step", "label", "card", "pen", "text", "platter",
+];
+
+/// How fast a caption is typed out, characters a second.
+pub const CAPTION_CPS: f64 = 60.0;
+
+/// How long a caption of `text` stays, typing included (ms).
+pub fn caption_ttl(text: &str) -> f64 {
+    let n = text.chars().count() as f64;
+    (n / CAPTION_CPS * 1000.0 + (n * 70.0).clamp(2500.0, 9000.0)).min(14_000.0)
+}
 
 // ---------------------------------------------------------------- scene
 
@@ -429,6 +625,8 @@ pub struct Placed {
     pub born_ms: f64,
     /// When it started fading out.
     pub dying_ms: Option<f64>,
+    /// Fades out by itself this long after it was born.
+    pub ttl_ms: Option<f64>,
 }
 
 /// The shapes on screen, with ids and fades. Times are milliseconds on any
@@ -453,7 +651,12 @@ impl Scene {
 
     /// Add a shape; its id (`@id`), or `draw_limit`.
     pub fn add(&mut self, shape: Shape, now_ms: f64) -> Result<u32, String> {
-        if self.live().count() >= MAX_SHAPES {
+        if self
+            .live()
+            .filter(|p| !matches!(p.shape, Shape::Caption { .. }))
+            .count()
+            >= MAX_SHAPES
+        {
             return Err(format!(
                 "draw_limit: đã có {MAX_SHAPES} hình, xoá bớt (erase @id hoặc clear)"
             ));
@@ -465,8 +668,34 @@ impl Scene {
             shape,
             born_ms: now_ms,
             dying_ms: None,
+            ttl_ms: None,
         });
         Ok(id)
+    }
+
+    /// Show what Yui says. One caption at a time: a new one replaces the
+    /// last. Captions do not count against the shape limit.
+    pub fn caption(&mut self, text: &str, now_ms: f64) -> u32 {
+        for p in self.shapes.iter_mut() {
+            if matches!(p.shape, Shape::Caption { .. }) && p.dying_ms.is_none() {
+                p.dying_ms = Some(now_ms);
+            }
+        }
+        let id = self.next_id.max(1);
+        self.next_id = id + 1;
+        self.shapes.push(Placed {
+            id,
+            shape: Shape::Caption { text: text.to_string() },
+            born_ms: now_ms,
+            dying_ms: None,
+            ttl_ms: Some(caption_ttl(text)),
+        });
+        id
+    }
+
+    /// Whether everything on screen is a caption (or nothing is).
+    pub fn only_captions(&self) -> bool {
+        self.shapes.iter().all(|p| matches!(p.shape, Shape::Caption { .. }))
     }
 
     pub fn erase(&mut self, id: u32, now_ms: f64) -> Result<(), String> {
@@ -487,6 +716,22 @@ impl Scene {
 
     /// Drop shapes whose fade-out ended. True while something is fading.
     pub fn tick(&mut self, now_ms: f64) -> bool {
+        for p in self.shapes.iter_mut() {
+            if p.dying_ms.is_none()
+                && let Some(t) = p.ttl_ms
+                && now_ms - p.born_ms >= t
+            {
+                p.dying_ms = Some(now_ms);
+            }
+        }
+        let typing = self.shapes.iter().any(|p| match &p.shape {
+            Shape::Caption { text } => now_ms - p.born_ms < text.chars().count() as f64 / CAPTION_CPS * 1000.0 + 50.0,
+            _ => false,
+        });
+        typing || self.tick_fades(now_ms)
+    }
+
+    fn tick_fades(&mut self, now_ms: f64) -> bool {
         self.shapes
             .retain(|p| p.dying_ms.is_none_or(|d| now_ms - d < FADE_OUT_MS));
         self.shapes
@@ -504,7 +749,10 @@ impl Scene {
 
     /// Lines for the model: `@id <shape>` for each live shape.
     pub fn describe(&self) -> Vec<String> {
-        self.live().map(|p| format!("@{} {}", p.id, p.shape)).collect()
+        self.live()
+            .filter(|p| !matches!(p.shape, Shape::Caption { .. }))
+            .map(|p| format!("@{} {}", p.id, p.shape))
+            .collect()
     }
 }
 
@@ -759,21 +1007,57 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             let (cx, cy) = s.map(*x as f64, *y as f64);
             chip(c, s, text, cx, cy, alpha, Some(shape.color()));
         }
-        Shape::Card { x, y, text } => {
+        Shape::Card {
+            x, y, w, text, style, ..
+        } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
-            let m = s.text(text, 17.0 * k, false);
+            let (pt, bold) = style.font();
+            let px = pt * k;
             let pad = 14.0 * k;
-            let (w, h) = (m.w as f64 + 2.0 * pad, m.h as f64 + 2.0 * pad);
-            c.round_rect(cx, cy, w, h, 12.0 * k, Rgba::rgb(30, 28, 40, 0.78 * alpha));
-            stroke_rect(
+            let lines = match w {
+                Some(w) => {
+                    let max_w = *w as f64 * s.zoom() - 2.0 * pad;
+                    wrap(s, text, px, bold, max_w)
+                }
+                None => vec![text.clone()],
+            };
+            let tw = lines.iter().map(|l| s.text(l, px, bold).w as f64).fold(0.0, f64::max);
+            let th = (px * 1.32).round() * lines.len() as f64;
+            glass(c, s, (cx, cy, tw + 2.0 * pad, th + 2.0 * pad), None, alpha);
+            text_block(
                 c,
-                (cx, cy, w, h),
-                12.0 * k,
-                1.0 * k,
-                Rgba::rgb(255, 255, 255, 0.25 * alpha),
+                s,
+                &lines,
+                (cx + pad, cy + pad),
+                px,
+                bold,
+                crate::art::WHITE.with_alpha(alpha),
+                0.0,
             );
-            blit_mask(c, &m, cx + pad, cy + pad, crate::art::WHITE.with_alpha(alpha));
         }
+        Shape::Text {
+            x, y, w, text, style, ..
+        } => {
+            let (cx, cy) = s.map(*x as f64, *y as f64);
+            let (pt, bold) = style.font();
+            let px = pt * k;
+            let lines = match w {
+                Some(w) => {
+                    let max_w = *w as f64 * s.zoom();
+                    wrap(s, text, px, bold, max_w)
+                }
+                None => vec![text.clone()],
+            };
+            let col = shape.color_name().map_or(crate::art::WHITE, |_| shape.color());
+            text_block(c, s, &lines, (cx, cy), px, bold, col.with_alpha(col.a * alpha), alpha);
+        }
+        Shape::Platter { x1, y1, x2, y2, .. } => {
+            let (ax, ay) = s.map(*x1 as f64, *y1 as f64);
+            let (bx, by) = s.map(*x2 as f64, *y2 as f64);
+            let tint = shape.color_name().map(|_| shape.color());
+            glass(c, s, (ax, ay, bx - ax, by - ay), tint, alpha);
+        }
+        Shape::Caption { text } => render_caption(c, s, text, usize::MAX, alpha),
         Shape::Pen { x, y, steps, .. } => {
             let mut pts = vec![(*x as f64, *y as f64)];
             for (dx, dy) in steps {
@@ -790,10 +1074,143 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
 pub fn render(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64) {
     for p in scene.shapes() {
         let a = opacity(p, now_ms);
-        if a > 0.0 {
-            render_shape(c, s, &p.shape, a);
+        if a <= 0.0 {
+            continue;
+        }
+        match &p.shape {
+            Shape::Caption { text } => {
+                let shown = ((now_ms - p.born_ms) / 1000.0 * CAPTION_CPS).max(1.0) as usize;
+                render_caption(c, s, text, shown, a);
+            }
+            shape => render_shape(c, s, shape, a),
         }
     }
+}
+
+/// Greedy word wrap at `max_w` canvas pixels.
+fn wrap(s: &mut dyn Surface, text: &str, px: f64, bold: bool, max_w: f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && s.text(&candidate, px, bold).w as f64 > max_w {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Lines of text, each with a soft dark shadow so it reads on any
+/// background. Returns the block's (w, h).
+#[allow(clippy::too_many_arguments)]
+fn text_block(
+    c: &mut Canvas,
+    s: &mut dyn Surface,
+    lines: &[String],
+    (x, y): (f64, f64),
+    px: f64,
+    bold: bool,
+    col: Rgba,
+    shadow: f32,
+) -> (f64, f64) {
+    let k = s.scale();
+    let lh = (px * 1.32).round();
+    let mut w: f64 = 0.0;
+    for (i, l) in lines.iter().enumerate() {
+        let m = s.text(l, px, bold);
+        let ly = y + i as f64 * lh;
+        if shadow > 0.0 {
+            let sh = Rgba::rgb(0, 0, 0, 0.45 * shadow);
+            for (dx, dy) in [(0.0, 1.5), (1.0, 1.0), (-1.0, 1.0), (0.0, 2.5)] {
+                blit_mask(c, &m, x + dx * k, ly + dy * k, sh);
+            }
+        }
+        blit_mask(c, &m, x, ly, col);
+        w = w.max(m.w as f64);
+    }
+    (w, lh * lines.len() as f64)
+}
+
+/// A frosted glass panel at (x, y, w, h), canvas pixels.
+fn glass(c: &mut Canvas, s: &dyn Surface, (x, y, w, h): (f64, f64, f64, f64), tint: Option<Rgba>, alpha: f32) {
+    let k = s.scale();
+    let r = (14.0 * k).min(h / 2.0);
+    // A soft shadow, the body, a lighter top half, a hairline border.
+    c.round_rect(
+        x - 1.0 * k,
+        y + 3.0 * k,
+        w + 2.0 * k,
+        h,
+        r,
+        Rgba::rgb(0, 0, 0, 0.18 * alpha),
+    );
+    let base = Rgba::rgb(28, 26, 38, 0.74);
+    let body = tint.map_or(base, |t| Rgba {
+        r: t.r * 0.35 + base.r * 0.65,
+        g: t.g * 0.35 + base.g * 0.65,
+        b: t.b * 0.35 + base.b * 0.65,
+        a: 0.76,
+    });
+    c.round_rect(x, y, w, h, r, body.with_alpha(body.a * alpha));
+    c.round_rect(x, y, w, (h / 2.0).max(r), r, Rgba::rgb(255, 255, 255, 0.05 * alpha));
+    stroke_rect(c, (x, y, w, h), r, 1.0 * k, Rgba::rgb(255, 255, 255, 0.22 * alpha));
+}
+
+/// Yui's words at the bottom centre of the screen, the first `shown`
+/// characters of them.
+fn render_caption(c: &mut Canvas, s: &mut dyn Surface, text: &str, shown: usize, alpha: f32) {
+    let k = s.scale();
+    let (px, bold) = (20.0 * k, false);
+    let max_w = (c.w as f64 * 0.6).min(880.0 * k);
+    let lines = wrap(s, text, px, bold, max_w);
+    // Measure the whole text so the panel does not grow while typing.
+    let widths: Vec<f64> = lines.iter().map(|l| s.text(l, px, bold).w as f64).collect();
+    let tw = widths.iter().cloned().fold(0.0, f64::max);
+    let lh = (px * 1.32).round();
+    let pad = 16.0 * k;
+    let tag = s.text("Yui", 13.0 * k, true);
+    let w = tw.max(tag.w as f64) + 2.0 * pad;
+    let h = lh * lines.len() as f64 + tag.h as f64 + 4.0 * k + 2.0 * pad;
+    let x = (c.w as f64 - w) / 2.0;
+    // Above the taskbar and the pill.
+    let y = c.h as f64 - h - 110.0 * k;
+    glass(c, s, (x, y, w, h), None, alpha);
+    c.disc(
+        x + pad + 4.0 * k,
+        y + pad + tag.h as f64 / 2.0,
+        4.0 * k,
+        crate::art::ACCENT.with_alpha(alpha),
+    );
+    blit_mask(c, &tag, x + pad + 13.0 * k, y + pad, Rgba::rgb(196, 181, 253, alpha));
+    let mut left = shown;
+    let mut part: Vec<String> = Vec::new();
+    for l in &lines {
+        if left == 0 {
+            break;
+        }
+        let n = l.chars().count();
+        part.push(l.chars().take(left).collect());
+        left = left.saturating_sub(n + 1);
+    }
+    text_block(
+        c,
+        s,
+        &part,
+        (x + pad, y + pad + tag.h as f64 + 4.0 * k),
+        px,
+        bold,
+        crate::art::WHITE.with_alpha(alpha),
+        0.0,
+    );
 }
 
 #[cfg(test)]
@@ -894,12 +1311,80 @@ mod tests {
             ("label", "1 2 \"chào\""),
             ("card", "1 2 \"thẻ\""),
             ("pen", "1 2 3 4 -5 6"),
+            ("card", "1 2 300 \"thẻ dài\" title2 bold"),
+            ("text", "10 20 \"Bước 1\" headline yellow"),
+            ("text", "10 20 400 \"Một đoạn chữ dài\""),
+            ("platter", "10 10 300 200 blue"),
         ] {
             let s = ok(v, a);
             let text = s.to_string();
             let (verb, rest) = text.split_once(' ').unwrap();
             assert_eq!(ok(verb, rest), s, "{text}");
         }
+    }
+
+    #[test]
+    fn text_styles_and_platters() {
+        assert!(matches!(
+            ok("text", "1 2 \"x\" largetitle"),
+            Shape::Text {
+                style: Style {
+                    level: Level::LargeTitle,
+                    bold: false
+                },
+                w: None,
+                ..
+            }
+        ));
+        assert!(matches!(ok("card", "1 2 200 \"x\""), Shape::Card { w: Some(200), .. }));
+        assert!(matches!(
+            ok("text", "1 2 \"x\" red bold"),
+            Shape::Text {
+                style: Style { bold: true, .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            Style {
+                level: Level::Headline,
+                bold: false
+            }
+            .font(),
+            (17.0, true)
+        );
+        assert!(bad("box", "1 2 3 4 title1").contains("cỡ chữ"));
+        assert!(bad("platter", "10 10 5 5").contains("2 góc"));
+        assert!(bad("text", "1 2 10 \"x\"").contains("tối thiểu"));
+    }
+
+    #[test]
+    fn captions_type_out_then_go() {
+        let mut sc = Scene::new();
+        sc.add(ok("circle", "1 1 5"), 0.0).unwrap();
+        sc.caption("Mình mở Notepad cho bạn nhé", 0.0);
+        assert_eq!(sc.describe().len(), 1, "captions are not shown to the model");
+        assert!(!sc.only_captions());
+        assert!(sc.tick(100.0), "typing");
+        let ttl = caption_ttl("Mình mở Notepad cho bạn nhé");
+        assert!((2500.0..14_000.0).contains(&ttl));
+        sc.caption("Xong", 200.0);
+        assert_eq!(
+            sc.shapes()
+                .iter()
+                .filter(|p| matches!(p.shape, Shape::Caption { .. }) && p.dying_ms.is_none())
+                .count(),
+            1,
+            "a new caption replaces the last"
+        );
+        sc.tick(200.0 + caption_ttl("Xong") + 1.0);
+        sc.tick(200.0 + caption_ttl("Xong") + FADE_OUT_MS + 2.0);
+        assert!(
+            sc.shapes().iter().all(|p| !matches!(p.shape, Shape::Caption { .. })),
+            "gone after its time"
+        );
+        sc.clear(20_000.0);
+        sc.tick(30_000.0);
+        assert!(sc.only_captions() && sc.is_empty());
     }
 
     #[test]
@@ -971,6 +1456,26 @@ mod tests {
         render_shape(&mut c, &mut Test, &ok("arrow", "10 10 100 100"), 1.0);
         assert!(c.alpha_at(100, 100) > 100, "tip");
         assert!(c.alpha_at(10, 10) > 100, "tail");
+
+        let mut c = Canvas::new(400, 300);
+        render_shape(&mut c, &mut Test, &ok("platter", "10 10 200 100"), 1.0);
+        assert!(c.alpha_at(100, 50) > 150, "glass is mostly opaque");
+        assert_eq!(c.alpha_at(300, 200), 0);
+
+        let mut c = Canvas::new(400, 300);
+        render_shape(
+            &mut c,
+            &mut Test,
+            &ok("card", "10 10 120 \"một hai ba bốn năm sáu bảy\""),
+            1.0,
+        );
+        assert!(c.alpha_at(20, 20) > 150);
+
+        let mut c = Canvas::new(800, 600);
+        let mut sc = Scene::new();
+        sc.caption("chào bạn", 0.0);
+        render(&mut c, &mut Test, &sc, 400.0);
+        assert!(c.alpha_at(400, 600 - 110 - 20) > 100, "caption near the bottom centre");
 
         let mut c = Canvas::new(120, 120);
         render_shape(&mut c, &mut Test, &ok("circle", "60 60 30"), 0.0);

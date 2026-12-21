@@ -105,6 +105,20 @@ pub fn erase(id: u32) -> Result<(), String> {
     })
 }
 
+/// Show what Yui says as a caption at the bottom of the screen.
+pub fn say(text: &str) {
+    start();
+    with(|l| {
+        l.scene.caption(text, now_ms());
+        l.version += 1;
+    });
+}
+
+/// Whether only captions are on screen (or nothing).
+pub fn only_captions() -> bool {
+    with(|l| l.scene.only_captions())
+}
+
 pub fn clear() {
     with(|l| {
         l.scene.clear(now_ms());
@@ -122,9 +136,14 @@ pub fn busy() -> bool {
     with(|l| !l.scene.is_empty())
 }
 
+type MaskCache = std::collections::HashMap<(String, u64, bool), Mask>;
+
 struct Target<'a> {
     view: &'a View,
     origin: (i32, i32),
+    /// Text masks by (text, size bits, bold): a caption types out over
+    /// many frames and wrapping measures every word.
+    cache: &'a mut MaskCache,
 }
 
 impl draw::Surface for Target<'_> {
@@ -155,7 +174,16 @@ impl draw::Surface for Target<'_> {
     }
 
     fn text(&mut self, s: &str, px: f64, bold: bool) -> Mask {
-        overlay::text_mask(s, px, bold)
+        let key = (s.to_string(), px.to_bits(), bold);
+        if let Some(m) = self.cache.get(&key) {
+            return m.clone();
+        }
+        if self.cache.len() > 600 {
+            self.cache.clear();
+        }
+        let m = overlay::text_mask(s, px, bold);
+        self.cache.insert(key, m.clone());
+        m
     }
 }
 
@@ -167,6 +195,7 @@ fn run() {
     let mut surface: Option<Surface> = None;
     let mut shown = false;
     let mut topmost_at = Instant::now();
+    let mut cache = MaskCache::new();
     loop {
         overlay::pump();
         let now = now_ms();
@@ -195,6 +224,7 @@ fn run() {
                 let mut t = Target {
                     view: &view,
                     origin: (region.x, region.y),
+                    cache: &mut cache,
                 };
                 with(|l| draw::render(&mut canvas, &mut t, &l.scene, now));
                 if surface.as_ref().is_none_or(|s| s.w != canvas.w || s.h != canvas.h) {

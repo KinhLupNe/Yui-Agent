@@ -200,7 +200,11 @@ pub(crate) fn make_window(title: PCWSTR) -> Option<HWND> {
         )
         .ok()?;
         // Hidden from screenshots, recordings and screen sharing.
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // YUI_OVERLAY_IN_CAPTURE=1 shows them, to check the look in a
+        // screenshot while developing.
+        if std::env::var("YUI_OVERLAY_IN_CAPTURE").as_deref() != Ok("1") {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
         Some(hwnd)
     }
 }

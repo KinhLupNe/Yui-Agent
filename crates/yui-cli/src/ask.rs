@@ -342,6 +342,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             match &command {
                 Command::Say { text } => {
                     println!("💬 Yui: {text}");
+                    s.say(text);
                     history.push(prompt::Step {
                         line: source,
                         result: "đã nói".into(),
@@ -576,8 +577,11 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         turn += 1;
     };
     // Drawings (Guide mode) stay up until Esc or 30 s.
-    if code == ExitCode::SUCCESS && !s.shapes().is_empty() {
-        println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+    // Drawings stay up until Esc or 30 s; a caption until it is read.
+    if code == ExitCode::SUCCESS && s.on_screen() {
+        if !s.shapes().is_empty() {
+            println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+        }
         s.linger(Duration::from_secs(30));
     }
     s.end();

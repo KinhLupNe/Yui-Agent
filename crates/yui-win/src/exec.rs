@@ -294,15 +294,19 @@ impl Session {
         if !layer1::busy() {
             return;
         }
+        let captions_only = layer1::only_captions();
         let t0 = Instant::now();
         // The user is free to use the mouse now.
         if state::control() == Control::Driving {
             state::set_control(Control::Idle);
         }
         overlay::show(true);
-        state::set_pill(Some("Yui đang chỉ cho bạn · Esc để tắt hình".into()), PillKind::Info);
+        if !captions_only {
+            state::set_pill(Some("Yui đang chỉ cho bạn · Esc để tắt hình".into()), PillKind::Info);
+        }
         state::set_showing(true);
-        while t0.elapsed() < max && state::showing() {
+        // A caption goes by itself; drawings stay until Esc or `max`.
+        while t0.elapsed() < max && state::showing() && layer1::busy() {
             std::thread::sleep(Duration::from_millis(50));
         }
         state::set_showing(false);
@@ -350,6 +354,16 @@ impl Session {
             std::thread::sleep(Duration::from_millis(yui_core::draw::FADE_OUT_MS as u64 + 60));
         }
         acted
+    }
+
+    /// Show what Yui says as a caption on the screen.
+    pub fn say(&mut self, text: &str) {
+        layer1::say(text);
+    }
+
+    /// Whether anything of Yui's (drawing or caption) is on screen.
+    pub fn on_screen(&self) -> bool {
+        layer1::busy()
     }
 
     /// Log a model call or another note for the run.
@@ -900,7 +914,8 @@ impl Session {
                     None => note = Some(format!("{label}; chưa thấy cửa sổ mới")),
                 }
             }
-            Command::Say { .. } | Command::Done { .. } => {}
+            Command::Say { text } => layer1::say(text),
+            Command::Done { .. } => {}
             Command::Confirm { what } => {
                 self.approval(what)?;
             }
