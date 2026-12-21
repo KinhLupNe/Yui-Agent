@@ -1782,6 +1782,9 @@ pub fn main(args: &Args) -> ExitCode {
         }
         if let Err(e) = m.claim(me) {
             out.line('N', &format!("bộ nhớ: không nhận được việc: {e}"));
+        } else if recovered.is_none() {
+            // Nothing under way yet: a Yui closed now left nothing undone.
+            let _ = m.finish("idle");
         }
     }
     let remember = |kind: Kind, req: Option<i64>, text: &str, img: Option<&[u8]>| -> Option<i64> {
@@ -2619,6 +2622,7 @@ pub fn main(args: &Args) -> ExitCode {
                         "running_args": call.args,
                     });
                     let _ = m.snapshot(&snap.to_string());
+                    let _ = m.finish("running");
                 }
                 busy = Some((call, Instant::now(), false));
             }
@@ -2725,6 +2729,16 @@ pub fn main(args: &Args) -> ExitCode {
                             turn_said.trim(),
                         );
                         let _ = c.live.send(realtime::text_turn(note, true));
+                    }
+                    // Yui finished its turn with nothing left to do: a Yui
+                    // closed from here on left no work undone.
+                    if !promised
+                        && busy.is_none()
+                        && queue.is_empty()
+                        && task.is_none()
+                        && let Some(m) = &mem
+                    {
+                        let _ = m.finish("idle");
                     }
                     turn_said.clear();
                     called_in_turn = false;

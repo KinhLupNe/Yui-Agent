@@ -223,7 +223,7 @@ mod win {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     pub fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
@@ -245,6 +245,18 @@ mod win {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
             let flag = WS_EX_NOACTIVATE.0 as isize;
             let ex = if on { ex | flag } else { ex & !flag };
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+        }
+    }
+
+    /// Never a taskbar button, even after a hide and show (Tauri's skip
+    /// taskbar is undone by those): a button coming and going makes a
+    /// centred taskbar shift, and Yui's rings with it.
+    pub fn set_tool_window(h: HWND) {
+        // SAFETY: reading and writing our own window's extended style.
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
         }
     }
@@ -758,6 +770,10 @@ fn main() {
                 .map(|v| v.trim() != "0")
                 .unwrap_or(set.voice_on_start);
             app.state::<Bar>().voice.store(voice_on, Ordering::SeqCst);
+            #[cfg(windows)]
+            if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+                win::set_tool_window(h);
+            }
             start_ears(app.handle().clone());
             // The user's choice first, then the defaults.
             let mut tried = Vec::new();
