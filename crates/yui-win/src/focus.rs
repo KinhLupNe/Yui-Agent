@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_NULL,
+    SetForegroundWindow, ShowWindow, WM_NULL, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -51,6 +51,20 @@ pub fn foreground() -> Win {
             return Win(0);
         }
         Win::from(GetAncestor(h, GA_ROOT))
+    }
+}
+
+/// The top-level window under a physical point.
+pub fn window_at(x: i32, y: i32) -> Win {
+    // SAFETY: plain queries.
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        let root = GetAncestor(h, GA_ROOT);
+        Win(if root.is_invalid() {
+            h.0 as isize
+        } else {
+            root.0 as isize
+        })
     }
 }
 

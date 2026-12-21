@@ -253,6 +253,7 @@ pub(crate) mod platform {
             speed,
             verify: !args.no_verify,
             native_frame: args.native,
+            table: true,
         })
     }
 
