@@ -4,12 +4,14 @@ Giai đoạn 3 cho Yui **nhìn màn hình** (chụp, gửi ảnh cho model, bấ
 
 ## 0. Chuẩn bị
 
+Nếu `yui.exe` đã được build sẵn trên máy (thư mục `target\release` có `yui.exe` mới), bỏ qua phần build, chỉ cần mở Notepad như bên dưới.
+
+Muốn build lại thì chạy trong thư mục code, **giữ nguyên nhánh đang đứng** (đừng chuyển sang `main` khi PR giai đoạn 3 chưa merge, vì `main` lúc đó vẫn là giai đoạn 2):
+
 ```powershell
 cd D:\Project\YuiAgent\yui-pr1
-git checkout main
 git pull
 cargo build --release
-copy target\release\yui.exe apps\yui-bar\target\release\
 ```
 
 **Bắt buộc:** mở Notepad với file thử trước khi chạy các lệnh bên dưới, nếu không sẽ báo "không thấy cửa sổ nào khớp "thu"":
