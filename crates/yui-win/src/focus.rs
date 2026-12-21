@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
+    BringWindowToTop, EnumWindows, FindWindowW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_NULL,
@@ -52,6 +52,14 @@ pub fn foreground() -> Win {
         }
         Win::from(GetAncestor(h, GA_ROOT))
     }
+}
+
+/// The main taskbar's window (Shell_TrayWnd), if there is one.
+pub fn taskbar() -> Option<Win> {
+    // SAFETY: a plain lookup by class name.
+    let h = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.ok()?;
+    let w = Win(h.0 as isize);
+    exists(w).then_some(w)
 }
 
 /// Whether the window is shown (and not minimized).
