@@ -9,6 +9,7 @@ Yui là app Windows: bạn nói hoặc gõ yêu cầu, Yui làm trên máy. Repo
 | `crates/yui-core` | Logic thuần: ngữ pháp lệnh, toán chuột (Fitts + lò xo), quy đổi tọa độ và DPI, bảng `#N`, vòng xác minh, nhịp gõ, log JSONL, hình con trỏ Yui | Mọi hệ điều hành, `cargo test -p yui-core` |
 | `crates/yui-win` | Gọi Windows: chuột bay 120 Hz bằng SendInput, gõ Unicode, DPI, hook giành quyền, hàm thu dọn duy nhất, UI Automation, lớp con trỏ Yui | Chỉ Windows |
 | `crates/yui-brain` | Prompt cho planner và decider, gọi Gemini REST (stream SSE) | Mọi hệ điều hành |
+| `apps/yui-bar` | Thanh lệnh (Tauri): phím tắt mở, Enter giao cho `yui ask` | Windows, workspace riêng |
 | `crates/yui-cli` | Lệnh `yui` | Windows (riêng `yui check` chạy mọi nơi) |
 
 ## Build
@@ -54,6 +55,20 @@ yui ask "làm lại"                        # lặp yêu cầu trước
 - **Cổng an toàn**: thao tác nhạy cảm (gửi, xoá, thanh toán, Alt+F4, app ngân hàng, mở cmd...) hiện viên thuốc vàng cạnh chuột, đếm 10 giây: **Tab là đồng ý**, chạm gì khác là từ chối. Trình quản lý mật khẩu và gõ vào ô mật khẩu bị chặn (viên thuốc đỏ).
 - Đổi model: `YUI_PLANNER_MODEL`, `YUI_DECIDER_MODEL` (mặc định `gemini-3.8-flash` và `gemini-3.5-flash-lite`).
 
+## Thanh lệnh (`yui-bar`)
+
+```powershell
+cargo build --release
+cargo build --release --manifest-path apps\yui-bar\Cargo.toml
+copy target\release\yui.exe apps\yui-bar\target\release\
+apps\yui-bar\target\release\yui-bar.exe
+```
+
+- Đứng ở cửa sổ muốn Yui làm, bấm **Ctrl+Alt+Space** (đổi bằng biến `YUI_BAR_HOTKEY`), gõ yêu cầu, Enter.
+- Thanh lệnh trả focus cho cửa sổ đó, hiện từng bước Yui đang làm, xong thì tự ẩn. Esc 2 lần để dừng, Esc lúc đang gõ để đóng thanh.
+- Thanh lệnh ẩn khỏi ảnh chụp màn hình. Icon ở khay hệ thống có mục Thoát.
+- `yui-bar.exe` tìm `yui.exe` cùng thư mục, không có thì tìm trong PATH. Log ghi vào `%LOCALAPPDATA%\Yui\yui-log.jsonl`.
+
 ## Lệnh
 
 ```text
@@ -80,6 +95,7 @@ say   "câu nói"          done "tóm tắt"         confirm "việc cần duy�
 | Tùy chọn | Ý nghĩa |
 |---|---|
 | `--target <tên>` | Cửa sổ đích theo một phần tiêu đề hoặc tên exe |
+| `--hwnd <số>` | Cửa sổ đích theo handle (thanh lệnh dùng) |
 | `--delay <giây>` | Chờ trước khi bắt đầu |
 | `--speed deliberate\|balanced\|fast` | 1200, 2400 (mặc định), 4000 điểm/giây. Mức nào chuột cũng bay, không bao giờ nhảy |
 | `--native` | `X,Y` là pixel vật lý |

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/yui-core", "crates/yui-win", "crates/yui-brain", "crates/yui-cli"]
+exclude = ["apps/yui-bar"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,103 @@
+:root {
+  color-scheme: light dark;
+  --bg: rgba(255, 255, 255, 0.94);
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --line: rgba(0, 0, 0, 0.08);
+  --accent: #ec4899;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #dc2626;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: rgba(30, 30, 34, 0.94);
+    --fg: #f5f5f7;
+    --muted: #a1a1aa;
+    --line: rgba(255, 255, 255, 0.1);
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+}
+@media (forced-colors: active) {
+  .bar { border: 1px solid CanvasText; }
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+  font: 15px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--fg);
+  user-select: none;
+}
+.bar {
+  margin: 8px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.bar.fading { opacity: 0; transform: translateY(-4px); }
+
+form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 14px;
+}
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.working .dot { animation: pulse 1s ease-in-out infinite; }
+.done .dot { background: var(--ok); }
+.failed .dot { background: var(--bad); }
+@keyframes pulse { 50% { transform: scale(0.6); opacity: 0.5; } }
+
+input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 17px;
+}
+input::placeholder { color: var(--muted); }
+input:read-only { color: var(--muted); }
+
+kbd {
+  flex: none;
+  font: 12px "Segoe UI", system-ui, sans-serif;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.status {
+  display: none;
+  padding: 8px 14px 10px 34px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status:not(:empty) { display: block; }
+.status.error { color: var(--bad); }
+.done .status { color: var(--ok); }
+
+@media (prefers-reduced-motion: reduce) {
+  .bar, .working .dot { transition: none; animation: none; }
+}

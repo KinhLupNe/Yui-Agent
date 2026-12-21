@@ -16,7 +16,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_NULL,
 };
 use windows::core::{BOOL, PWSTR};
@@ -52,6 +52,12 @@ pub fn foreground() -> Win {
         }
         Win::from(GetAncestor(h, GA_ROOT))
     }
+}
+
+/// Whether the handle still names a window.
+pub fn exists(w: Win) -> bool {
+    // SAFETY: a plain query; any value is safe to pass.
+    !w.is_null() && unsafe { IsWindow(Some(w.hwnd())) }.as_bool()
 }
 
 pub fn title(w: Win) -> String {

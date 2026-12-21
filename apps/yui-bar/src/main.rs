@@ -1,0 +1,308 @@
+//! Yui's command bar (design 7.5).
+//!
+//! A hotkey (Ctrl+Alt+Space by default, `YUI_BAR_HOTKEY` to change) opens a
+//! small bar over the window you were using. Enter hands the request to
+//! `yui ask --hwnd <that window>`; the bar then stops taking focus, shows
+//! what Yui is doing line by line, and fades out when it is done. Stopping
+//! stays with Yui itself: Esc twice, or touching the mouse to pause.
+//!
+//! The bar is hidden from screen capture like the rest of Yui's overlay.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+
+#[derive(Default)]
+struct Bar {
+    /// The window that was in front when the bar opened: Yui's target.
+    target: Mutex<isize>,
+    /// A request is running.
+    busy: Mutex<bool>,
+}
+
+#[derive(Clone, Serialize)]
+struct LineEvent {
+    text: String,
+    error: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct DoneEvent {
+    code: i32,
+}
+
+/// yui.exe next to this program, else from PATH.
+fn yui_exe() -> PathBuf {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let p = dir.join(if cfg!(windows) { "yui.exe" } else { "yui" });
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("yui")
+}
+
+fn log_path() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("yui-log.jsonl"))
+}
+
+#[cfg(windows)]
+mod win {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
+        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE,
+    };
+
+    pub fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
+        w.hwnd().ok().map(|h| HWND(h.0))
+    }
+
+    /// Hide the bar from screenshots, recordings and the model's images.
+    pub fn exclude_from_capture(h: HWND) {
+        // SAFETY: our own top-level window.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+
+    /// While Yui works the bar must not take focus from the target.
+    pub fn set_no_activate(h: HWND, on: bool) {
+        // SAFETY: reading and writing our own window's extended style.
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let flag = WS_EX_NOACTIVATE.0 as isize;
+            let ex = if on { ex | flag } else { ex & !flag };
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+        }
+    }
+
+    /// The window in front, unless it is the taskbar or the tray (when the
+    /// bar is opened from the tray menu).
+    pub fn foreground() -> isize {
+        let w = yui_win::focus::foreground();
+        let class = yui_win::focus::class_of(w);
+        if [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "#32768",
+        ]
+        .contains(&class.as_str())
+        {
+            return 0;
+        }
+        w.0
+    }
+
+    pub fn activate(target: isize) {
+        if target != 0 {
+            // SAFETY: the bar is in front, so Windows lets it hand focus on.
+            unsafe {
+                let _ = SetForegroundWindow(HWND(target as *mut _));
+            }
+        }
+    }
+}
+
+/// Put the bar a third of the way down the monitor the target is on.
+fn place(w: &WebviewWindow) {
+    let monitor = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    let (Some(m), Ok(size)) = (monitor, w.outer_size()) else {
+        return;
+    };
+    let (mp, ms) = (m.position(), m.size());
+    let x = mp.x + (ms.width as i32 - size.width as i32) / 2;
+    let y = mp.y + ms.height as i32 / 3 - size.height as i32 / 2;
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+fn open_bar(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("bar") else { return };
+    let bar = app.state::<Bar>();
+    if *bar.busy.lock().unwrap() {
+        // Yui is working: just show the progress again.
+        let _ = w.show();
+        return;
+    }
+    if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+        let _ = w.hide();
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let fg = win::foreground();
+        let own = win::hwnd(&w).map(|h| h.0 as isize).unwrap_or(0);
+        if fg != own && fg != 0 {
+            *bar.target.lock().unwrap() = fg;
+        }
+        if let Some(h) = win::hwnd(&w) {
+            win::set_no_activate(h, false);
+        }
+    }
+    place(&w);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit_to("bar", "bar-open", ());
+}
+
+#[tauri::command]
+fn hide(window: WebviewWindow) {
+    let _ = window.hide();
+}
+
+/// Hand the request to `yui ask` and stream what it prints back to the bar.
+#[tauri::command]
+fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) -> Result<(), String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("Bạn chưa nhập gì".into());
+    }
+    {
+        let mut busy = bar.busy.lock().unwrap();
+        if *busy {
+            return Err("Yui đang làm việc khác".into());
+        }
+        *busy = true;
+    }
+    let target = *bar.target.lock().unwrap();
+
+    let mut cmd = Command::new(yui_exe());
+    cmd.arg("ask").arg(&text);
+    if target != 0 {
+        cmd.arg("--hwnd").arg(target.to_string());
+    } else {
+        cmd.arg("--delay").arg("0");
+    }
+    match log_path() {
+        Some(p) => cmd.arg("--log").arg(p),
+        None => cmd.arg("--no-log"),
+    };
+    // No stdin: after a pause Yui stops instead of waiting for an answer
+    // nobody can type.
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            *bar.busy.lock().unwrap() = false;
+            return Err(format!("không chạy được yui.exe: {e}"));
+        }
+    };
+
+    // Give the target its focus back; the bar keeps showing progress.
+    #[cfg(windows)]
+    {
+        if let Some(h) = win::hwnd(&window) {
+            win::set_no_activate(h, true);
+        }
+        win::activate(target);
+    }
+    #[cfg(not(windows))]
+    let _ = &window;
+
+    let pipe = |r: Box<dyn Read + Send>, error: bool, app: AppHandle| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(r).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    let _ = app.emit_to("bar", "yui-line", LineEvent { text: line, error });
+                }
+            }
+        })
+    };
+    let out = child.stdout.take().map(|o| pipe(Box::new(o), false, app.clone()));
+    let err = child.stderr.take().map(|e| pipe(Box::new(e), true, app.clone()));
+    std::thread::spawn(move || {
+        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        for t in [out, err].into_iter().flatten() {
+            let _ = t.join();
+        }
+        *app.state::<Bar>().busy.lock().unwrap() = false;
+        let _ = app.emit_to("bar", "yui-done", DoneEvent { code });
+    });
+    Ok(())
+}
+
+fn main() {
+    let hotkey = std::env::var("YUI_BAR_HOTKEY").ok().filter(|h| !h.trim().is_empty());
+    let hotkey_text = hotkey.unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
+
+    tauri::Builder::default()
+        .manage(Bar::default())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        open_bar(app);
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![submit, hide])
+        .setup(move |app| {
+            let shortcut: Shortcut = hotkey_text
+                .parse()
+                .or_else(|_| DEFAULT_HOTKEY.parse())
+                .map_err(|e| format!("phím tắt không hợp lệ: {e}"))?;
+            if let Err(e) = app.global_shortcut().register(shortcut) {
+                eprintln!("không đăng ký được phím tắt {hotkey_text}: {e}");
+            }
+
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("bar")
+                && let Some(h) = win::hwnd(&w)
+            {
+                win::exclude_from_capture(h);
+            }
+
+            let open = MenuItem::with_id(
+                app,
+                "open",
+                format!("Mở thanh lệnh ({hotkey_text})"),
+                true,
+                None::<&str>,
+            )?;
+            let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("yui")
+                .tooltip(format!("Yui: {hotkey_text} để mở thanh lệnh"))
+                .menu(&menu)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => open_bar(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("không khởi động được thanh lệnh Yui");
+}

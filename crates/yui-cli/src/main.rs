@@ -26,6 +26,7 @@ Cách dùng:
 
 Tùy chọn:
   --target <tên>       cửa sổ đích: một phần tiêu đề hoặc tên exe (notepad, chrome.exe)
+  --hwnd <số>          cửa sổ đích theo handle (thanh lệnh yui-bar dùng)
   --delay <giây>       chờ trước khi lấy cửa sổ đang ở trước (mặc định 3 khi không có --target)
   --speed <mức>        deliberate | balanced | fast (mặc định balanced)
   --native             X,Y là pixel vật lý của màn hình, không phải ảnh 1280 px
@@ -51,6 +52,7 @@ struct Args {
     cmd: String,
     arg: Option<String>,
     target: Option<String>,
+    hwnd: Option<isize>,
     delay: Option<f64>,
     speed: Option<String>,
     native: bool,
@@ -69,6 +71,10 @@ fn parse_args() -> Result<Args, String> {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} cần một giá trị"));
         match s.as_str() {
             "--target" => a.target = Some(val("--target")?),
+            "--hwnd" => {
+                let v = val("--hwnd")?;
+                a.hwnd = Some(v.parse().map_err(|_| format!("--hwnd: \"{v}\" không phải số"))?);
+            }
             "--delay" => {
                 let v = val("--delay")?;
                 a.delay = Some(v.parse().map_err(|_| format!("--delay: \"{v}\" không phải số"))?);
@@ -185,6 +191,13 @@ pub(crate) mod platform {
     }
 
     pub(crate) fn pick_target(args: &Args) -> Result<Win, String> {
+        if let Some(h) = args.hwnd {
+            let w = Win(h);
+            if !focus::exists(w) {
+                return Err(format!("cửa sổ {h} không còn nữa"));
+            }
+            return Ok(w);
+        }
         if let Some(q) = &args.target {
             let w = focus::find(q)?;
             if let Some(d) = args.delay {

@@ -1,3 +1,5 @@
 /target
 yui-log.jsonl
 *.jsonl
+apps/yui-bar/target
+apps/yui-bar/gen

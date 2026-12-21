@@ -1,0 +1,36 @@
+# The command bar (design 7.5). A workspace of its own: Tauri pulls in
+# WebView2 on Windows and GTK on Linux, and the core crates must keep
+# building and testing on Linux without them.
+[workspace]
+
+[package]
+name = "yui-bar"
+description = "Yui's command bar: a hotkey opens it, Enter hands the request to yui ask"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "yui-bar"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2.4"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+yui-win = { path = "../../crates/yui-win" }
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
