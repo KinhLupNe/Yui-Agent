@@ -22,6 +22,24 @@ if (!(Test-Path $env:TEMP\thu.txt)) { New-Item $env:TEMP\thu.txt | Out-Null }; n
 
 File nằm trong thư mục TEMP nên không lẫn vào repo. Để cửa sổ này mở suốt lúc thử. Các lệnh bên dưới dùng `--target thu` để nhắm đúng cửa sổ đó.
 
+## Thử nhanh trong app (thanh lệnh Yui)
+
+Cách thử chính: dùng app y như người dùng thật, không cần gõ lệnh trong PowerShell. App chỉ nhận lời nói thường; các lệnh vẽ như `box`, `arrow` là thứ Yui tự viết ra, bạn không gõ chúng trong app.
+
+Mở tab Notepad thử ở trên, bấm vào nó, rồi bấm **Ctrl+Alt+Y** và gõ từng câu:
+
+| # | Gõ vào thanh | Đạt khi |
+|---|---|---|
+| 1 | `chỉ cho tôi nút đóng cửa sổ` | Con trỏ ảo bay tới nút X và khoanh lại, **không bấm gì**. Thanh báo "Yui đang chỉ cho bạn · Esc để tắt hình". Bấm Esc thì hình tắt |
+| 2 | `hướng dẫn tôi lưu file này` | Hiện các bước đánh số 1, 2 trên menu File và mục Save (hoặc chỉ phím Ctrl+S), không bấm thật |
+| 3 | `viết một câu chào buổi tối` | Chữ hiện trong Notepad sau vài giây |
+| 4 | `bấm vào menu Edit` | Menu Edit mở ra (Yui nhìn ảnh màn hình để tìm) |
+| 5 | Trong lúc Yui đang nghĩ (trước khi nó bấm), bạn dùng chuột ở cửa sổ khác | Yui **không** tạm dừng; nó chỉ tạm dừng nếu bạn đụng chuột đúng lúc nó đang bấm hay gõ |
+
+Mỗi câu cần model nên mất vài giây. Nếu thanh báo khóa hết lượt thì xem mục 6.
+
+Phần bên dưới là test từng bộ phận bằng PowerShell, chỉ cần khi một câu ở trên không đạt.
+
 ## 1. Test tự động (vài giây)
 
 ```powershell
