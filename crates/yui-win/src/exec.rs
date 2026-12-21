@@ -311,6 +311,47 @@ impl Session {
         std::thread::sleep(Duration::from_millis(yui_core::draw::FADE_OUT_MS as u64 + 60));
     }
 
+    /// Guide mode, between steps: keep the shapes up and wait for the user
+    /// to do the step (a click or a key, then the screen settles). Returns
+    /// false when the user closed the guide (Esc) or `max` passed.
+    pub fn wait_user(&mut self, hint: &str, max: Duration) -> bool {
+        let t0 = Instant::now();
+        let was = state::control();
+        if was == Control::Driving {
+            state::set_control(Control::Idle);
+        }
+        overlay::show(true);
+        state::set_pill(Some(format!("{hint} · Esc để tắt hướng dẫn")), PillKind::Info);
+        state::set_showing(true);
+        let before = hook::presses();
+        let mut acted = false;
+        while t0.elapsed() < max && state::showing() {
+            if hook::presses() != before {
+                acted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        state::set_showing(false);
+        state::set_pill(None, PillKind::Info);
+        if acted {
+            // Let the menu or dialog open before the next look.
+            let pressed = Instant::now() - Duration::from_millis(hook::ms_since_press().min(1000));
+            if let Some(e) = &self.eyes {
+                e.changed_after(pressed, Duration::from_millis(1500));
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            layer1::clear();
+            if was == Control::Driving && state::control() == Control::Idle {
+                state::set_control(Control::Driving);
+            }
+        } else {
+            layer1::clear();
+            std::thread::sleep(Duration::from_millis(yui_core::draw::FADE_OUT_MS as u64 + 60));
+        }
+        acted
+    }
+
     /// Log a model call or another note for the run.
     pub fn log_note(&mut self, stage: Stage, detail: String) {
         self.line_no = 0;
@@ -872,6 +913,14 @@ impl Session {
             }
             Command::Erase { id } => layer1::erase(*id)?,
             Command::Clear => layer1::clear(),
+            Command::WaitUser { hint } => {
+                let hint = hint.clone();
+                note = Some(if self.wait_user(&hint, Duration::from_secs(90)) {
+                    "người dùng đã làm".into()
+                } else {
+                    "người dùng tắt hướng dẫn".into()
+                });
+            }
         }
         if self.effect {
             self.last_action = Some(Instant::now());

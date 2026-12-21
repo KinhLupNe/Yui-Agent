@@ -85,6 +85,11 @@ pub enum Command {
     Wait {
         ms: u32,
     },
+    /// Guide mode: keep the shapes up and wait for the user to do the step
+    /// (`wait "Bấm File"`); the next turn sees the new screen.
+    WaitUser {
+        hint: String,
+    },
     /// Open an app, a URL or a folder (ShellExecute, design 4.1 step A).
     Open {
         what: String,
@@ -128,7 +133,7 @@ impl Command {
             Command::Scroll { .. } => "scroll",
             Command::Type { .. } => "type",
             Command::Press { .. } => "press",
-            Command::Wait { .. } => "wait",
+            Command::Wait { .. } | Command::WaitUser { .. } => "wait",
             Command::Open { .. } => "open",
             Command::Say { .. } => "say",
             Command::Done { .. } => "done",
@@ -146,6 +151,7 @@ impl Command {
             self,
             Command::Move { .. }
                 | Command::Wait { .. }
+                | Command::WaitUser { .. }
                 | Command::Down { .. }
                 | Command::Say { .. }
                 | Command::Done { .. }
@@ -206,6 +212,7 @@ impl fmt::Display for Command {
             },
             Command::Press { chord } => write!(f, "press {chord}"),
             Command::Wait { ms } => write!(f, "wait {ms}"),
+            Command::WaitUser { hint } => write!(f, "wait {}", quote(hint)),
             Command::Open { what } => write!(f, "open {}", quote(what)),
             Command::Say { text } => write!(f, "say {}", quote(text)),
             Command::Done { summary } => write!(f, "done {}", quote(summary)),
@@ -353,6 +360,9 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
                 chord: keys::parse_chord(w)?,
             }
         }
+        "wait" if matches!(a.peek(), Some(Tok::Str(_))) => Command::WaitUser {
+            hint: a.string("wait")?,
+        },
         "wait" => {
             let ms = a.int("wait")?;
             if ms < 0 || ms as u32 > MAX_WAIT_MS {
@@ -740,6 +750,14 @@ mod tests {
         );
         assert!(matches!(ok("press Ctrl+L"), Command::Press { .. }));
         assert_eq!(ok("wait 500"), Command::Wait { ms: 500 });
+        assert_eq!(
+            ok("wait \"Bấm File\""),
+            Command::WaitUser {
+                hint: "Bấm File".into()
+            }
+        );
+        assert_eq!(ok("wait 'Bấm File'").to_string(), "wait \"Bấm File\"");
+        assert!(!ok("wait 'x'").has_effect());
         assert_eq!(ok("open \"Chrome\""), Command::Open { what: "Chrome".into() });
         assert_eq!(
             ok("say \"Đang mở\""),

@@ -15,10 +15,11 @@ Mỗi lần thử: bấm vào Notepad, bấm **Ctrl+Alt+Y**, gõ câu, rồi Ent
 |---|---|---|
 | 1 | `chỉ cho tôi nút đóng cửa sổ` | Một con trỏ ảo bay tới nút X và khoanh nút đó lại. Yui **không bấm gì**, chuột thật của bạn vẫn đứng yên. Màn hình hiện "Yui đang chỉ cho bạn · Esc để tắt hình". |
 | 2 | Bấm **Esc** | Hình mờ dần rồi tắt. Nếu không bấm gì, hình tự tắt sau 30 giây. |
-| 3 | `hướng dẫn tôi lưu file này` | Màn hình hiện số 1, 2 trên menu File và mục Save (hoặc ghi chú phím Ctrl+S). Yui không bấm thật. |
+| 3 | `hướng dẫn tôi lưu file này` | Số 1 hiện ở menu File, kèm dòng nhắc "Bấm File". Yui không bấm gì. Khi **bạn** bấm File, số 1 tắt và số 2 hiện ở mục Save. Bấm Esc lúc nào cũng tắt hướng dẫn. |
 | 4 | Lúc hình đang hiện, chụp màn hình bằng **Win+Shift+S** | Ảnh chụp **không có** hình vẽ của Yui. Yui cố ý ẩn khỏi ảnh chụp. |
 | 5 | `viết một câu chào buổi tối` | Sau vài giây, một câu chào hiện trong Notepad. |
 | 6 | `bấm vào menu Edit` | Menu Edit mở ra. Yui nhìn ảnh màn hình để tìm menu. |
+| 6b | `mở youtube` | YouTube mở trong trình duyệt (trang web, vì máy không cài app YouTube). |
 | 7 | Gõ một câu, rồi trong lúc Yui đang nghĩ thì dùng chuột ở cửa sổ khác | Yui không tạm dừng. Yui chỉ tạm dừng khi bạn đụng chuột hay phím đúng lúc nó đang bấm hoặc gõ. |
 | 8 | Lúc Yui đang gõ, bạn di chuột | Yui tạm dừng ngay và nhả hết phím. |
 

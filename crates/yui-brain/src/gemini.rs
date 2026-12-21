@@ -17,18 +17,12 @@ use serde_json::{Value, json};
 
 pub const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Planner model (override with YUI_PLANNER_MODEL).
-pub const PLANNER_MODEL: &str = "gemini-3.8-flash";
+pub const PLANNER_MODEL: &str = "gemini-3.5-flash-lite";
 /// Decider model: small and fast (override with YUI_DECIDER_MODEL).
 pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
-/// Tried in order when the planner model is overloaded, out of quota or
-/// unreachable. Each model has its own free quota, so a used-up 3.8 still
-/// leaves the 3.5 ones.
-pub const PLANNER_FALLBACKS: [&str; 4] = [
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.7-flash",
-    "gemini-flash-lite-latest",
-];
+/// Tried in order when the planner model fails on every key. Each model
+/// has its own free quota per key.
+pub const PLANNER_FALLBACKS: [&str; 3] = ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"];
 
 /// Statuses worth trying another model for: overloaded, rate limited,
 /// server error, model gone.
@@ -289,7 +283,7 @@ impl Gemini {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(8)))
             // An overloaded model can take many seconds to say so.
-            .timeout_recv_response(Some(Duration::from_secs(12)))
+            .timeout_recv_response(Some(Duration::from_secs(8)))
             .timeout_global(Some(Duration::from_secs(120)));
         #[cfg(windows)]
         let builder = builder.tls_config(
@@ -379,15 +373,10 @@ impl Gemini {
         on_fail: &mut dyn FnMut(&str, &str, f64),
     ) -> Result<(String, Timing), String> {
         let mut errors = Vec::new();
-        // An overload or timeout is the model's, not the key's: its other
-        // keys are skipped. Only a used-up quota moves on to the next key.
-        let mut overloaded: Vec<&str> = Vec::new();
+        // Any failure moves on at once: the same model on the next key
+        // first, then the next model.
         for (i, model) in models.iter().enumerate() {
-            let bare = split_slot(model).0;
             let last = i + 1 == models.len();
-            if overloaded.contains(&bare) && !last {
-                continue;
-            }
             let mut got_text = false;
             let t0 = Instant::now();
             let mut relay = |t: &str| {
@@ -398,9 +387,6 @@ impl Gemini {
                 Ok(t) => return Ok((model.clone(), t)),
                 Err(e) => {
                     on_fail(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
-                    if Self::quota_wait(&e).is_none() {
-                        overloaded.push(bare);
-                    }
                     if got_text || last || !Self::worth_another(&e) {
                         if errors.is_empty() {
                             return Err(e);
