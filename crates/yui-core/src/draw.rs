@@ -1333,8 +1333,7 @@ fn glass(c: &mut Canvas, s: &mut dyn Surface, (x, y, w, h): (f64, f64, f64, f64)
         }
         None => c.fill_sdf(bounds, base.with_alpha(0.92 * alpha), sdf),
     }
-    // A lighter top half and a hairline border.
-    c.round_rect(x, y, w, (h / 2.0).max(r), r, Rgba::rgb(255, 255, 255, 0.05 * alpha));
+    // A hairline border.
     stroke_rect(c, (x, y, w, h), r, 1.0 * k, Rgba::rgb(255, 255, 255, 0.24 * alpha));
 }
 
