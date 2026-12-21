@@ -1,1 +1,71 @@
 # Yui-Agent
+
+Yui là app Windows: bạn nói hoặc gõ yêu cầu, Yui làm trên máy. Repo này đang ở **giai đoạn 1: "tay mượt và chính xác"**, tức là phần điều khiển chuột, phím và đọc giao diện, chưa có model, giọng nói hay chụp màn hình.
+
+## Cấu trúc
+
+| Crate | Nội dung | Chạy ở đâu |
+|---|---|---|
+| `crates/yui-core` | Logic thuần: ngữ pháp lệnh, toán chuột (Fitts + lò xo), quy đổi tọa độ và DPI, bảng `#N`, vòng xác minh, nhịp gõ, log JSONL, hình con trỏ Yui | Mọi hệ điều hành, `cargo test -p yui-core` |
+| `crates/yui-win` | Gọi Windows: chuột bay 120 Hz bằng SendInput, gõ Unicode, DPI, hook giành quyền, hàm thu dọn duy nhất, UI Automation, lớp con trỏ Yui | Chỉ Windows |
+| `crates/yui-cli` | Lệnh `yui` | Windows (riêng `yui check` chạy mọi nơi) |
+
+## Build
+
+Cần Rust 1.88 trở lên.
+
+```powershell
+cargo build --release
+target\release\yui.exe --help
+```
+
+Mỗi lần đẩy code, GitHub Actions build trên `windows-latest` và đính kèm `yui.exe` ở mục Artifacts của lần chạy.
+
+## Dùng thử
+
+```powershell
+# Mở Notepad trước, rồi:
+yui table --target notepad                 # bảng #N của Notepad
+yui do "click #3" --target notepad         # chạy một lệnh
+yui run examples\notepad-demo.yui --target notepad
+yui pos                                    # vị trí chuột, pixel vật lý và pixel trên ảnh
+```
+
+Không có `--target` thì Yui chờ 3 giây để bạn chuyển sang cửa sổ cần điều khiển.
+
+Trong lúc Yui chạy: **chạm chuột hoặc phím là tạm dừng** (Yui nhả hết phím và nút chuột, hỏi bạn có tiếp tục không), **Esc 2 lần trong 1 giây là dừng hẳn**, Ctrl+C trong cửa sổ lệnh cũng dừng hẳn.
+
+## Lệnh
+
+```text
+click [#N | X,Y | +dx,-dy] [right|middle] [double]
+move  #N | X,Y | +dx,-dy
+down [right|middle]      up [right|middle]
+drag  <đích> <đích>
+scroll [<đích>] -3       (số âm cuộn xuống)
+type  [#N] "một dòng chữ"
+press Ctrl+L
+wait  500                (mili giây)
+```
+
+- `#N`: phần tử trong bảng `#N` (UI Automation).
+- `X,Y` không dấu: pixel trên ảnh 1280 px của màn hình chứa cửa sổ đích (thêm `--native` để dùng pixel vật lý 1:1).
+- `+dx,-dy` có dấu ở cả hai số: dịch từ vị trí chuột, tính bằng pixel vật lý.
+- `type` chỉ nhận một dòng. Muốn xuống dòng dùng `press Enter` riêng.
+- File có một dòng sai cú pháp thì không chạy dòng nào. Một dòng lỗi lúc chạy thì hủy các dòng sau.
+
+## Tùy chọn
+
+| Tùy chọn | Ý nghĩa |
+|---|---|
+| `--target <tên>` | Cửa sổ đích theo một phần tiêu đề hoặc tên exe |
+| `--delay <giây>` | Chờ trước khi bắt đầu |
+| `--speed deliberate\|balanced\|fast` | 1200, 2400 (mặc định), 4000 điểm/giây. Mức nào chuột cũng bay, không bao giờ nhảy |
+| `--native` | `X,Y` là pixel vật lý |
+| `--no-verify` | Bỏ vòng xác minh sau mỗi lệnh |
+| `--log <file>`, `--no-log` | Log JSONL từng chặng của mỗi lệnh (mặc định `yui-log.jsonl`) |
+| `--json` | `yui table` in JSON |
+
+## Thiết kế
+
+Bản thiết kế đầy đủ nằm ngoài repo. Phần giai đoạn 1 là mục 11. Mã nguồn tham khảo: Freefall và Hover (đều MIT), xem `THIRD_PARTY_LICENSES`.

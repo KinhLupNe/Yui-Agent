@@ -1,0 +1,606 @@
+//! The command grammar, one command per line (design 5.1, phase 1 subset):
+//!
+//! ```text
+//! click [#N | X,Y | +dx,-dy] [right|middle] [double]
+//! move  #N | X,Y | +dx,-dy
+//! down [right|middle]   up [right|middle]
+//! drag  <target> <target>
+//! scroll [<target>] -3          (negative scrolls down, one notch each)
+//! type  [#N] "one line of text"
+//! press Ctrl+L
+//! wait  500                     (milliseconds)
+//! ```
+//!
+//! Three kinds of target: `#N` is an element of the `#N` table (UI
+//! Automation), `X,Y` without signs is a pixel of the image the model saw,
+//! `+dx,-dy` with signs moves from where the pointer is, in physical pixels.
+//!
+//! Blank lines and lines starting with `//` are skipped. A script is checked
+//! whole before anything runs: one bad line and nothing runs.
+
+use crate::keys::{self, Chord};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    /// `#N`: an element of the table.
+    Element(u32),
+    /// `X,Y`: a pixel of the image frame.
+    Image { x: u32, y: u32 },
+    /// `+dx,-dy`: physical pixels from the pointer.
+    Relative { dx: i32, dy: i32 },
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Target::Element(n) => write!(f, "#{n}"),
+            Target::Image { x, y } => write!(f, "{x},{y}"),
+            Target::Relative { dx, dy } => write!(f, "{dx:+},{dy:+}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Click {
+        target: Option<Target>,
+        button: Button,
+        double: bool,
+    },
+    Move {
+        target: Target,
+    },
+    Down {
+        button: Button,
+    },
+    Up {
+        button: Button,
+    },
+    Drag {
+        from: Target,
+        to: Target,
+    },
+    Scroll {
+        target: Option<Target>,
+        notches: i32,
+    },
+    Type {
+        target: Option<u32>,
+        text: String,
+    },
+    Press {
+        chord: Chord,
+    },
+    Wait {
+        ms: u32,
+    },
+}
+
+impl Command {
+    /// The verb, for logs.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Command::Click { .. } => "click",
+            Command::Move { .. } => "move",
+            Command::Down { .. } => "down",
+            Command::Up { .. } => "up",
+            Command::Drag { .. } => "drag",
+            Command::Scroll { .. } => "scroll",
+            Command::Type { .. } => "type",
+            Command::Press { .. } => "press",
+            Command::Wait { .. } => "wait",
+        }
+    }
+
+    /// Whether the command changes the app (and so is verified afterwards).
+    pub fn has_effect(&self) -> bool {
+        !matches!(self, Command::Move { .. } | Command::Wait { .. } | Command::Down { .. })
+    }
+}
+
+/// The longest `wait`, so a typo cannot hang a run.
+pub const MAX_WAIT_MS: u32 = 60_000;
+/// The most notches one `scroll` sends.
+pub const MAX_SCROLL: i32 = 50;
+/// The longest `type` text, in characters.
+pub const MAX_TYPE_CHARS: usize = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    /// 1-based line number in the script (1 for a single line).
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "dòng {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// One parsed line of a script, with its line number and source text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub number: usize,
+    pub source: String,
+    pub command: Command,
+}
+
+/// Parse a whole script. Any bad line fails the whole script.
+pub fn parse_script(text: &str) -> Result<Vec<Line>, ParseError> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let number = i + 1;
+        let src = raw.trim();
+        if src.is_empty() || src.starts_with("//") {
+            continue;
+        }
+        let command = parse_line(src).map_err(|message| ParseError { line: number, message })?;
+        out.push(Line {
+            number,
+            source: src.to_string(),
+            command,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse one command line.
+pub fn parse_line(line: &str) -> Result<Command, String> {
+    if line.contains(['\n', '\r']) {
+        return Err("mỗi dòng chỉ một lệnh".into());
+    }
+    let tokens = tokenize(line)?;
+    let Some((verb, args)) = tokens.split_first() else {
+        return Err("dòng trống".into());
+    };
+    let Tok::Word(verb) = verb else {
+        return Err("dòng phải bắt đầu bằng tên lệnh".into());
+    };
+    let verb = verb.to_ascii_lowercase();
+    let mut a = Args { toks: args, pos: 0 };
+    let cmd = match verb.as_str() {
+        "click" => {
+            let target = a.opt_target()?;
+            let mut button = Button::Left;
+            let mut double = false;
+            while let Some(w) = a.opt_word() {
+                match w.to_ascii_lowercase().as_str() {
+                    "right" => button = Button::Right,
+                    "middle" => button = Button::Middle,
+                    "left" => button = Button::Left,
+                    "double" => double = true,
+                    other => return Err(format!("click: không hiểu \"{other}\"")),
+                }
+            }
+            Command::Click { target, button, double }
+        }
+        "move" => Command::Move {
+            target: a.target("move")?,
+        },
+        "down" | "up" => {
+            let button = match a.opt_word().map(|w| w.to_ascii_lowercase()) {
+                None => Button::Left,
+                Some(w) if w == "left" => Button::Left,
+                Some(w) if w == "right" => Button::Right,
+                Some(w) if w == "middle" => Button::Middle,
+                Some(w) => return Err(format!("{verb}: không hiểu \"{w}\"")),
+            };
+            if verb == "down" {
+                Command::Down { button }
+            } else {
+                Command::Up { button }
+            }
+        }
+        "drag" => Command::Drag {
+            from: a.target("drag")?,
+            to: a.target("drag")?,
+        },
+        "scroll" => {
+            let target = a.opt_target_before_number()?;
+            let n = a.int("scroll")?;
+            if n == 0 || n.abs() > MAX_SCROLL {
+                return Err(format!("scroll: số nấc phải khác 0 và không quá {MAX_SCROLL}"));
+            }
+            Command::Scroll { target, notches: n }
+        }
+        "type" => {
+            let target = match a.peek() {
+                Some(Tok::Word(w)) if w.starts_with('#') => match parse_target(w)? {
+                    Target::Element(n) => {
+                        a.pos += 1;
+                        Some(n)
+                    }
+                    _ => unreachable!(),
+                },
+                Some(Tok::Word(w)) => return Err(format!("type: chỉ nhận #N làm đích, không nhận \"{w}\"")),
+                _ => None,
+            };
+            let text = a.string("type")?;
+            check_type_text(&text)?;
+            Command::Type { target, text }
+        }
+        "press" => {
+            let Some(w) = a.opt_word() else {
+                return Err("press: thiếu phím, ví dụ press Ctrl+L".into());
+            };
+            Command::Press {
+                chord: keys::parse_chord(w)?,
+            }
+        }
+        "wait" => {
+            let ms = a.int("wait")?;
+            if ms < 0 || ms as u32 > MAX_WAIT_MS {
+                return Err(format!("wait: từ 0 tới {MAX_WAIT_MS} ms"));
+            }
+            Command::Wait { ms: ms as u32 }
+        }
+        "open" | "say" | "done" | "point" | "confirm" => {
+            return Err(format!("lệnh {verb} thuộc giai đoạn sau, giai đoạn 1 chưa chạy"));
+        }
+        _ => return Err(format!("không biết lệnh \"{verb}\"")),
+    };
+    if let Some(extra) = a.peek() {
+        return Err(format!("{verb}: thừa \"{}\"", extra.show()));
+    }
+    Ok(cmd)
+}
+
+fn check_type_text(text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("type: chữ rỗng".into());
+    }
+    if text.contains(['\n', '\r']) {
+        return Err("type: chỉ gõ một dòng; muốn xuống dòng hãy dùng lệnh press Enter riêng".into());
+    }
+    if let Some(c) = text.chars().find(|c| c.is_control() && *c != '\t') {
+        return Err(format!("type: có ký tự điều khiển U+{:04X}", c as u32));
+    }
+    if text.chars().count() > MAX_TYPE_CHARS {
+        return Err(format!("type: dài quá {MAX_TYPE_CHARS} ký tự"));
+    }
+    Ok(())
+}
+
+/// Parse `#N`, `X,Y` or `+dx,-dy`.
+pub fn parse_target(s: &str) -> Result<Target, String> {
+    if let Some(n) = s.strip_prefix('#') {
+        let n: u32 = n.parse().map_err(|_| format!("\"{s}\" không phải #N"))?;
+        if n == 0 {
+            return Err("#N bắt đầu từ #1".into());
+        }
+        return Ok(Target::Element(n));
+    }
+    let Some((x, y)) = s.split_once(',') else {
+        return Err(format!("\"{s}\" không phải #N, X,Y hay +dx,-dy"));
+    };
+    let signed = |p: &str| p.starts_with(['+', '-']);
+    match (signed(x), signed(y)) {
+        (true, true) => {
+            let dx: i32 = x.parse().map_err(|_| format!("dx sai: \"{x}\""))?;
+            let dy: i32 = y.parse().map_err(|_| format!("dy sai: \"{y}\""))?;
+            Ok(Target::Relative { dx, dy })
+        }
+        (false, false) => {
+            let px: u32 = x.parse().map_err(|_| format!("X sai: \"{x}\""))?;
+            let py: u32 = y.parse().map_err(|_| format!("Y sai: \"{y}\""))?;
+            Ok(Target::Image { x: px, y: py })
+        }
+        _ => Err(format!(
+            "\"{s}\": dịch tương đối phải có dấu ở cả hai số, ví dụ +10,-5 hoặc +0,+20"
+        )),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Word(String),
+    Str(String),
+}
+
+impl Tok {
+    fn show(&self) -> String {
+        match self {
+            Tok::Word(w) => w.clone(),
+            Tok::Str(s) => format!("\"{s}\""),
+        }
+    }
+}
+
+fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if c == '"' {
+            chars.next();
+            let mut s = String::new();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => {
+                        closed = true;
+                        break;
+                    }
+                    '\\' => match chars.next() {
+                        Some('"') => s.push('"'),
+                        Some('\\') => s.push('\\'),
+                        Some('t') => s.push('\t'),
+                        Some('n') | Some('r') => {
+                            return Err("type: chỉ gõ một dòng; muốn xuống dòng hãy dùng lệnh press Enter riêng".into());
+                        }
+                        Some(o) => return Err(format!("chuỗi có \\{o} không hợp lệ (chỉ \\\" \\\\ \\t)")),
+                        None => return Err("chuỗi chưa đóng ngoặc kép".into()),
+                    },
+                    c => s.push(c),
+                }
+            }
+            if !closed {
+                return Err("chuỗi chưa đóng ngoặc kép".into());
+            }
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                return Err("thiếu khoảng trắng sau chuỗi".into());
+            }
+            out.push(Tok::Str(s));
+        } else {
+            let mut w = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                if c == '"' {
+                    return Err("dấu ngoặc kép nằm giữa một từ".into());
+                }
+                w.push(c);
+                chars.next();
+            }
+            out.push(Tok::Word(w));
+        }
+    }
+    Ok(out)
+}
+
+struct Args<'a> {
+    toks: &'a [Tok],
+    pos: usize,
+}
+
+impl<'a> Args<'a> {
+    fn peek(&self) -> Option<&'a Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn opt_word(&mut self) -> Option<&'a str> {
+        match self.peek() {
+            Some(Tok::Word(w)) => {
+                self.pos += 1;
+                Some(w)
+            }
+            _ => None,
+        }
+    }
+
+    fn looks_like_target(w: &str) -> bool {
+        w.starts_with('#') || w.contains(',')
+    }
+
+    fn target(&mut self, verb: &str) -> Result<Target, String> {
+        match self.peek() {
+            Some(Tok::Word(w)) => {
+                self.pos += 1;
+                parse_target(w)
+            }
+            _ => Err(format!("{verb}: thiếu đích (#N, X,Y hoặc +dx,-dy)")),
+        }
+    }
+
+    fn opt_target(&mut self) -> Result<Option<Target>, String> {
+        match self.peek() {
+            Some(Tok::Word(w)) if Self::looks_like_target(w) => {
+                self.pos += 1;
+                parse_target(w).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `scroll -3` has no target; `scroll #2 -3` and `scroll 10,20 -3` do.
+    fn opt_target_before_number(&mut self) -> Result<Option<Target>, String> {
+        if self.toks.len() - self.pos >= 2 {
+            self.opt_target()
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn int(&mut self, verb: &str) -> Result<i32, String> {
+        match self.peek() {
+            Some(Tok::Word(w)) => {
+                self.pos += 1;
+                w.parse().map_err(|_| format!("{verb}: \"{w}\" không phải số nguyên"))
+            }
+            _ => Err(format!("{verb}: thiếu số")),
+        }
+    }
+
+    fn string(&mut self, verb: &str) -> Result<String, String> {
+        match self.peek() {
+            Some(Tok::Str(s)) => {
+                self.pos += 1;
+                Ok(s.clone())
+            }
+            _ => Err(format!("{verb}: thiếu chuỗi trong ngoặc kép")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(s: &str) -> Command {
+        parse_line(s).unwrap_or_else(|e| panic!("{s}: {e}"))
+    }
+
+    fn bad(s: &str) -> String {
+        parse_line(s).expect_err(s)
+    }
+
+    #[test]
+    fn targets() {
+        assert_eq!(parse_target("#12").unwrap(), Target::Element(12));
+        assert_eq!(parse_target("640,360").unwrap(), Target::Image { x: 640, y: 360 });
+        assert_eq!(parse_target("+10,-5").unwrap(), Target::Relative { dx: 10, dy: -5 });
+        assert_eq!(parse_target("-0,+0").unwrap(), Target::Relative { dx: 0, dy: 0 });
+        assert!(parse_target("#0").is_err());
+        assert!(parse_target("#x").is_err());
+        assert!(parse_target("+10,5").is_err(), "mixed signs are ambiguous");
+        assert!(parse_target("10,-5").is_err());
+        assert!(parse_target("10").is_err());
+        assert!(parse_target("1.5,2").is_err());
+    }
+
+    #[test]
+    fn every_verb() {
+        assert_eq!(
+            ok("click #3"),
+            Command::Click {
+                target: Some(Target::Element(3)),
+                button: Button::Left,
+                double: false
+            }
+        );
+        assert_eq!(
+            ok("click"),
+            Command::Click {
+                target: None,
+                button: Button::Left,
+                double: false
+            }
+        );
+        assert_eq!(
+            ok("CLICK 10,20 right double"),
+            Command::Click {
+                target: Some(Target::Image { x: 10, y: 20 }),
+                button: Button::Right,
+                double: true
+            }
+        );
+        assert_eq!(
+            ok("move +5,-5"),
+            Command::Move {
+                target: Target::Relative { dx: 5, dy: -5 }
+            }
+        );
+        assert_eq!(ok("down"), Command::Down { button: Button::Left });
+        assert_eq!(ok("up right"), Command::Up { button: Button::Right });
+        assert_eq!(
+            ok("drag #1 #2"),
+            Command::Drag {
+                from: Target::Element(1),
+                to: Target::Element(2)
+            }
+        );
+        assert_eq!(
+            ok("scroll -3"),
+            Command::Scroll {
+                target: None,
+                notches: -3
+            }
+        );
+        assert_eq!(
+            ok("scroll #4 -3"),
+            Command::Scroll {
+                target: Some(Target::Element(4)),
+                notches: -3
+            }
+        );
+        assert_eq!(
+            ok("type \"xin chào\""),
+            Command::Type {
+                target: None,
+                text: "xin chào".into()
+            }
+        );
+        assert_eq!(
+            ok("type #7 \"Hà Nội\""),
+            Command::Type {
+                target: Some(7),
+                text: "Hà Nội".into()
+            }
+        );
+        assert_eq!(
+            ok(r#"type "nói \"chào\" \\ ok""#),
+            Command::Type {
+                target: None,
+                text: r#"nói "chào" \ ok"#.into()
+            }
+        );
+        assert!(matches!(ok("press Ctrl+L"), Command::Press { .. }));
+        assert_eq!(ok("wait 500"), Command::Wait { ms: 500 });
+    }
+
+    #[test]
+    fn type_refuses_line_breaks() {
+        assert!(bad(r#"type "a\nb""#).contains("press Enter"));
+        assert!(bad(r#"type "a\rb""#).contains("press Enter"));
+        assert!(bad("type \"a\u{7}b\"").contains("điều khiển"));
+        assert!(bad(r#"type """#).contains("rỗng"));
+        assert!(bad("type 10,10 \"x\"").contains("#N"));
+        assert!(bad("type xin").contains("#N"));
+        assert!(bad("type #2").contains("chuỗi"));
+        assert!(bad(r#"type "unterminated"#).contains("chưa đóng"));
+        assert!(bad(r#"type "a"b"#).contains("khoảng trắng"));
+        assert!(bad(r#"type "\q""#).contains("không hợp lệ"));
+    }
+
+    #[test]
+    fn refusals() {
+        assert!(bad("jump #1").contains("không biết"));
+        assert!(bad("move").contains("thiếu đích"));
+        assert!(bad("click #1 sideways").contains("không hiểu"));
+        assert!(bad("drag #1").contains("thiếu đích"));
+        assert!(bad("scroll 0").contains("khác 0"));
+        assert!(bad("scroll 99").contains("không quá"));
+        assert!(bad("wait -1").contains("wait"));
+        assert!(bad("wait 600000").contains("wait"));
+        assert!(bad("wait soon").contains("số nguyên"));
+        assert!(bad("press").contains("thiếu phím"));
+        assert!(bad("press Win+L").contains("Win+L"));
+        assert!(bad("move #1 #2").contains("thừa"));
+        assert!(bad("open \"Chrome\"").contains("giai đoạn sau"));
+    }
+
+    #[test]
+    fn one_bad_line_fails_the_whole_script() {
+        let script = "// demo\nmove 10,10\n\nclick #2\ntype \"a\"\nfly #3\npress Enter\n";
+        let e = parse_script(script).unwrap_err();
+        assert_eq!(e.line, 6);
+        let good = "move 10,10\n  // note\nclick #2\n";
+        let lines = parse_script(good).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].number, 3);
+        assert_eq!(lines[1].source, "click #2");
+    }
+
+    #[test]
+    fn effects() {
+        assert!(ok("click").has_effect());
+        assert!(!ok("move +1,+1").has_effect());
+        assert!(!ok("wait 1").has_effect());
+        assert!(ok("press Enter").has_effect());
+    }
+}

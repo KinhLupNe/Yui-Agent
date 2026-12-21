@@ -1,0 +1,14 @@
+//! Yui's pure logic. Nothing in this crate calls the operating system, so all
+//! of it is tested on any OS (`cargo test -p yui-core`). The Windows crate
+//! (`yui-win`) only turns these decisions into system calls.
+
+pub mod art;
+pub mod command;
+pub mod coords;
+pub mod held;
+pub mod keys;
+pub mod log;
+pub mod motion;
+pub mod table;
+pub mod typing;
+pub mod verify;

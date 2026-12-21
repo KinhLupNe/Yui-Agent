@@ -1,0 +1,16 @@
+// Demo for Notepad. Run:  yui run examples/notepad-demo.yui --target notepad
+// Look at the table first: yui table --target notepad
+// X,Y are pixels of the 1280-px image of the monitor (yui pos shows them).
+
+move 640,360
+wait 300
+move 200,200
+move +300,+0
+move +0,+200
+type "Xin chào, đây là Yui gõ tiếng Việt có dấu: ắ ằ ẳ ẵ ặ ơ ư đ."
+press Enter
+type "Emoji cũng gõ đúng: 😀 🎉"
+press Enter
+wait 500
+press Ctrl+Home
+press Shift+End

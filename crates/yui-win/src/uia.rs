@@ -1,0 +1,369 @@
+//! The `#N` table from UI Automation (design 4.2): one
+//! `ElementFromHandleBuildCache` per window with a cache request for Name,
+//! ControlType, AutomationId, ClassName, BoundingRectangle, IsEnabled,
+//! IsOffscreen, IsPassword and IsDialog over the control view subtree (the
+//! way Freefall's Windows client reads, MIT). Values are read afterwards for
+//! edit-like controls only, never for a password field or anything under
+//! one. Popup menus and owned dialogs of the same app are read first.
+
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_TabItemControlTypeId,
+    UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, IsWindowVisible};
+use windows::core::{BOOL, BSTR};
+
+use crate::focus::{self, Win, class_of};
+use yui_core::coords::{Desktop, Rect};
+use yui_core::table::{self, Element, MAX_ELEMENTS, RawNode, Recheck, role};
+use yui_core::verify::{Fingerprint, Fnv, hash_str};
+
+// The pure crate's ids are the SDK's: checked when this compiles.
+const _: () = {
+    assert!(UIA_ButtonControlTypeId.0 == role::BUTTON);
+    assert!(UIA_ComboBoxControlTypeId.0 == role::COMBO_BOX);
+    assert!(UIA_EditControlTypeId.0 == role::EDIT);
+    assert!(UIA_HyperlinkControlTypeId.0 == role::HYPERLINK);
+    assert!(UIA_MenuControlTypeId.0 == role::MENU);
+    assert!(UIA_MenuItemControlTypeId.0 == role::MENU_ITEM);
+    assert!(UIA_TabItemControlTypeId.0 == role::TAB_ITEM);
+    assert!(UIA_DocumentControlTypeId.0 == role::DOCUMENT);
+    assert!(UIA_WindowControlTypeId.0 == role::WINDOW);
+    assert!(UIA_AppBarControlTypeId.0 == role::APP_BAR);
+};
+
+const MAX_NODES: usize = 3000;
+const MAX_DEPTH: usize = 40;
+
+fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
+    move |e| format!("uia: {what}: {e}")
+}
+
+/// COM for this thread (multithreaded apartment). Call once on the thread
+/// that uses [`Uia`].
+pub fn init_com() -> Result<(), String> {
+    // SAFETY: initializes COM for the calling thread.
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if hr.is_err() {
+        return Err(format!("COM: {}", windows::core::Error::from(hr)));
+    }
+    Ok(())
+}
+
+pub struct Uia {
+    uia: IUIAutomation,
+    cache: IUIAutomationCacheRequest,
+    /// Live elements of the last read, by `RawNode::handle`.
+    store: Vec<IUIAutomationElement>,
+}
+
+fn has_value_role(r: i32) -> bool {
+    matches!(
+        r,
+        role::EDIT | role::COMBO_BOX | role::SPINNER | role::SLIDER | role::DATA_ITEM
+    )
+}
+
+impl Uia {
+    pub fn new() -> Result<Uia, String> {
+        // SAFETY: COM is initialized on this thread (init_com).
+        unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+            for id in [
+                UIA_NamePropertyId,
+                UIA_ControlTypePropertyId,
+                UIA_AutomationIdPropertyId,
+                UIA_ClassNamePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_IsPasswordPropertyId,
+            ] {
+                cache.AddProperty(id).map_err(err("cache property"))?;
+            }
+            // Older systems refuse IsDialog; menus and #32770 still tell.
+            let _ = cache.AddProperty(UIA_IsDialogPropertyId);
+            cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
+            cache
+                .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
+                .map_err(err("tree filter"))?;
+            Ok(Uia {
+                uia,
+                cache,
+                store: Vec::new(),
+            })
+        }
+    }
+
+    fn cached_bool(e: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> bool {
+        // SAFETY: a cached read on an element of this client.
+        unsafe { e.GetCachedPropertyValue(id) }
+            .ok()
+            .and_then(|v| bool::try_from(&v).ok())
+            .unwrap_or(false)
+    }
+
+    fn value_of(e: &IUIAutomationElement) -> Option<String> {
+        // SAFETY: ValuePattern read on a live element (never a password one).
+        unsafe {
+            let p = e
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()?;
+            p.CurrentValue().ok().map(|v| v.to_string())
+        }
+    }
+
+    fn node(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> RawNode {
+        // SAFETY: cached reads on an element of this client.
+        unsafe {
+            let role_id = e.CachedControlType().map(|c| c.0).unwrap_or(0);
+            let password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+            let r = e.CachedBoundingRectangle().unwrap_or_default();
+            let mut n = RawNode {
+                handle: self.store.len(),
+                role: role_id,
+                name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+                automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
+                class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
+                rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+                enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                offscreen: e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false),
+                password,
+                dialog: Self::cached_bool(e, UIA_IsDialogPropertyId),
+                value: None,
+                children: Vec::new(),
+            };
+            self.store.push(e.clone());
+            let secret = under_password || password;
+            if !secret && has_value_role(role_id) {
+                n.value = Self::value_of(e);
+            }
+            if depth < MAX_DEPTH
+                && self.store.len() < MAX_NODES
+                && let Ok(children) = e.GetCachedChildren()
+            {
+                let len = children.Length().unwrap_or(0);
+                for i in 0..len {
+                    if self.store.len() >= MAX_NODES {
+                        break;
+                    }
+                    if let Ok(c) = children.GetElement(i) {
+                        let child = self.node(&c, secret, depth + 1);
+                        n.children.push(child);
+                    }
+                }
+            }
+            n
+        }
+    }
+
+    /// Read the window and its visible popups (menus, owned dialogs) as trees.
+    pub fn read(&mut self, w: Win) -> Result<Vec<RawNode>, String> {
+        self.store.clear();
+        let mut roots = Vec::new();
+        for h in popups_of(w).into_iter().chain([w]) {
+            // SAFETY: a window handle; a failure means it closed meanwhile.
+            let Ok(root) = (unsafe { self.uia.ElementFromHandleBuildCache(h.hwnd(), &self.cache) }) else {
+                continue;
+            };
+            let mut n = self.node(&root, false, 0);
+            if h != w && class_of(h) == "#32768" {
+                n.dialog = true;
+            }
+            roots.push(n);
+        }
+        if roots.is_empty() {
+            return Err(format!("uia: không đọc được cửa sổ \"{}\"", focus::title(w)));
+        }
+        Ok(roots)
+    }
+
+    /// The `#N` table of a window, limited to what is on some monitor.
+    pub fn table(&mut self, w: Win, desk: &Desktop) -> Result<Vec<Element>, String> {
+        let roots = self.read(w)?;
+        let on = |r: &Rect| desk.monitors.iter().any(|m| m.rect.intersects(r));
+        Ok(table::build(&roots, Some(&on), MAX_ELEMENTS))
+    }
+
+    fn live(&self, e: &Element) -> Result<&IUIAutomationElement, String> {
+        self.store
+            .get(e.handle)
+            .ok_or_else(|| format!("stale_target: #{} không còn trong bảng", e.id))
+    }
+
+    /// Read `#N` again just before acting (design 4.5).
+    pub fn recheck(&self, e: &Element) -> Result<Recheck, String> {
+        let live = self.live(e)?;
+        // SAFETY: current reads on a live element; failure means it is gone.
+        unsafe {
+            let gone = |_| format!("stale_target: #{} đã biến mất", e.id);
+            let r = live.CurrentBoundingRectangle().map_err(gone)?;
+            Ok(Recheck {
+                role_id: live.CurrentControlType().map_err(gone)?.0,
+                name: live.CurrentName().map_err(gone)?.to_string(),
+                rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+                enabled: live.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                offscreen: live.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false),
+            })
+        }
+    }
+
+    fn value_pattern(&self, e: &Element) -> Option<IUIAutomationValuePattern> {
+        if e.password {
+            return None;
+        }
+        let live = self.live(e).ok()?;
+        // SAFETY: pattern query on a live element.
+        unsafe {
+            let p = live
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()?;
+            if p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+                return None;
+            }
+            Some(p)
+        }
+    }
+
+    /// `#N` has a writable value (and is not a password field).
+    pub fn settable(&self, e: &Element) -> bool {
+        self.value_pattern(e).is_some()
+    }
+
+    /// Set `#N`'s value (ValuePattern.SetValue).
+    pub fn set_value(&self, e: &Element, text: &str) -> Result<(), String> {
+        let p = self.value_pattern(e).ok_or("ô này không nhận SetValue")?;
+        // SAFETY: SetValue on a writable, non-password element.
+        unsafe {
+            let _ = self.live(e)?.SetFocus();
+            p.SetValue(&BSTR::from(text)).map_err(err("SetValue"))
+        }
+    }
+
+    /// The current value of `#N` (None for a password field).
+    pub fn value(&self, e: &Element) -> Option<String> {
+        if e.password {
+            return None;
+        }
+        Self::value_of(self.live(e).ok()?)
+    }
+
+    /// The text of `#N`, or of the focused element: its value, else its
+    /// document text (TextPattern, first 20 000 characters). None for a
+    /// password field or when neither is readable.
+    pub fn text(&self, field: Option<&Element>) -> Option<String> {
+        // SAFETY: reads on a live element; never a password field.
+        unsafe {
+            let e = match field {
+                Some(f) if f.password => return None,
+                Some(f) => self.live(f).ok()?.clone(),
+                None => {
+                    let f = self.uia.GetFocusedElement().ok()?;
+                    if f.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                        return None;
+                    }
+                    f
+                }
+            };
+            if let Some(v) = Self::value_of(&e) {
+                return Some(v);
+            }
+            let t = e
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            t.DocumentRange().ok()?.GetText(20_000).ok().map(|s| s.to_string())
+        }
+    }
+
+    /// The state compared before and after an action (design 4.6). `field`
+    /// is the element whose value counts; else the focused element's.
+    pub fn fingerprint(&mut self, w: Win, field: Option<&Element>) -> Fingerprint {
+        let fg = focus::foreground();
+        let mut fp = Fingerprint {
+            window: fg.0 as u64,
+            title: hash_str(&focus::title(fg)),
+            ..Default::default()
+        };
+        let keep = std::mem::take(&mut self.store);
+        if let Ok(roots) = self.read(w) {
+            let mut h = Fnv::new();
+            fn walk(n: &RawNode, h: &mut Fnv) {
+                h.write_i32(n.role);
+                h.write(n.name.as_bytes());
+                h.write(n.value.as_deref().unwrap_or("").as_bytes());
+                for v in [n.rect.x, n.rect.y, n.rect.w, n.rect.h] {
+                    h.write_i32(v);
+                }
+                h.write_i32(n.enabled as i32);
+                for c in &n.children {
+                    walk(c, h);
+                }
+            }
+            for r in &roots {
+                walk(r, &mut h);
+            }
+            fp.tree = h.finish();
+        }
+        self.store = keep;
+        // SAFETY: reads on the focused element; failures leave fields empty.
+        unsafe {
+            if let Ok(f) = self.uia.GetFocusedElement() {
+                let name = f.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+                let role_id = f.CurrentControlType().map(|c| c.0).unwrap_or(0);
+                fp.focus = hash_str(&format!("{role_id}:{name}"));
+                if field.is_none() && !f.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                    fp.focus_value = Self::value_of(&f).map(|v| hash_str(&v));
+                }
+            }
+        }
+        if let Some(e) = field {
+            fp.focus_value = self.value(e).map(|v| hash_str(&v));
+        }
+        fp
+    }
+}
+
+struct Popups {
+    owner: Win,
+    pid: u32,
+    found: Vec<Win>,
+}
+
+unsafe extern "system" fn each_popup(h: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: data is the Popups passed by `popups_of`.
+    let s = unsafe { &mut *(data.0 as *mut Popups) };
+    let w = Win::from(h);
+    // SAFETY: plain reads.
+    let visible = unsafe { IsWindowVisible(h) }.as_bool();
+    if visible && w != s.owner && focus::pid_of(w) == s.pid {
+        // SAFETY: plain read.
+        let owner = unsafe { GetWindow(h, GW_OWNER) }.map(Win::from).unwrap_or(Win(0));
+        if owner == s.owner || class_of(w) == "#32768" {
+            s.found.push(w);
+        }
+    }
+    BOOL(1)
+}
+
+/// Visible popup menus and owned windows of the app that owns `w`, top first.
+fn popups_of(w: Win) -> Vec<Win> {
+    let mut s = Popups {
+        owner: w,
+        pid: focus::pid_of(w),
+        found: Vec::new(),
+    };
+    // SAFETY: the callback only writes into `s`.
+    unsafe {
+        let _ = EnumWindows(Some(each_popup), LPARAM(&mut s as *mut _ as isize));
+    }
+    s.found
+}

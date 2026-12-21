@@ -1,0 +1,426 @@
+//! `yui`: the phase 1 command line (design 11).
+//!
+//! ```text
+//! yui run <file>     run a command file
+//! yui do "<line>"    run one command line
+//! yui table          print the #N table of the target window
+//! yui check <file>   check a command file's syntax (any OS)
+//! yui pos            print where the pointer is
+//! ```
+
+use std::process::ExitCode;
+
+const HELP: &str = "\
+yui: bàn tay của Yui (giai đoạn 1)
+
+Cách dùng:
+  yui run <file>       chạy file lệnh, mỗi dòng một lệnh
+  yui do \"<lệnh>\"      chạy một dòng lệnh, ví dụ: yui do \"click #3\"
+  yui table            in bảng #N của cửa sổ đích
+  yui check <file>     chỉ kiểm tra cú pháp file lệnh (chạy được trên mọi hệ điều hành)
+  yui pos              in vị trí chuột hiện tại
+
+Tùy chọn:
+  --target <tên>       cửa sổ đích: một phần tiêu đề hoặc tên exe (notepad, chrome.exe)
+  --delay <giây>       chờ trước khi lấy cửa sổ đang ở trước (mặc định 3 khi không có --target)
+  --speed <mức>        deliberate | balanced | fast (mặc định balanced)
+  --native             X,Y là pixel vật lý của màn hình, không phải ảnh 1280 px
+  --no-verify          không chạy vòng xác minh sau mỗi lệnh
+  --log <file>         file log JSONL (mặc định yui-log.jsonl)
+  --no-log             không ghi log
+  --json               (yui table) in JSON
+
+Lệnh trong file:
+  click [#N | X,Y | +dx,-dy] [right|middle] [double]
+  move #N | X,Y | +dx,-dy        down [right]   up [right]
+  drag <đích> <đích>             scroll [<đích>] -3
+  type [#N] \"một dòng chữ\"       press Ctrl+L          wait 500
+  Dòng trống và dòng bắt đầu bằng // được bỏ qua.
+
+Trong lúc Yui chạy: chạm chuột hoặc phím là tạm dừng, Esc 2 lần là dừng hẳn.
+";
+
+#[derive(Debug, Default)]
+struct Args {
+    cmd: String,
+    arg: Option<String>,
+    target: Option<String>,
+    delay: Option<f64>,
+    speed: Option<String>,
+    native: bool,
+    no_verify: bool,
+    log: Option<String>,
+    no_log: bool,
+    json: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args::default();
+    let mut it = std::env::args().skip(1);
+    let mut positional = Vec::new();
+    while let Some(s) = it.next() {
+        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} cần một giá trị"));
+        match s.as_str() {
+            "--target" => a.target = Some(val("--target")?),
+            "--delay" => {
+                let v = val("--delay")?;
+                a.delay = Some(v.parse().map_err(|_| format!("--delay: \"{v}\" không phải số"))?);
+            }
+            "--speed" => a.speed = Some(val("--speed")?),
+            "--log" => a.log = Some(val("--log")?),
+            "--native" => a.native = true,
+            "--no-verify" => a.no_verify = true,
+            "--no-log" => a.no_log = true,
+            "--json" => a.json = true,
+            "-h" | "--help" | "help" => {
+                a.cmd = "help".into();
+                return Ok(a);
+            }
+            s if s.starts_with("--") => return Err(format!("không biết tùy chọn {s}")),
+            _ => positional.push(s),
+        }
+    }
+    let mut p = positional.into_iter();
+    a.cmd = p.next().unwrap_or_else(|| "help".into());
+    a.arg = p.next();
+    if let Some(extra) = p.next() {
+        return Err(format!("thừa tham số \"{extra}\" (nhớ đặt lệnh trong ngoặc kép)"));
+    }
+    Ok(a)
+}
+
+fn read_script(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("không đọc được {path}: {e}"))
+}
+
+fn check(path: &str) -> ExitCode {
+    let text = match read_script(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(3);
+        }
+    };
+    match yui_core::command::parse_script(&text) {
+        Ok(lines) => {
+            println!("OK: {} lệnh", lines.len());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Lỗi cú pháp, {e}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}\n\n{HELP}");
+            return ExitCode::from(3);
+        }
+    };
+    match args.cmd.as_str() {
+        "help" => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        "check" => match &args.arg {
+            Some(p) => check(p),
+            None => {
+                eprintln!("yui check <file>");
+                ExitCode::from(3)
+            }
+        },
+        "run" | "do" | "table" | "pos" => platform::main(&args),
+        other => {
+            eprintln!("không biết lệnh \"{other}\"\n\n{HELP}");
+            ExitCode::from(3)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::Args;
+    use std::process::ExitCode;
+
+    pub fn main(args: &Args) -> ExitCode {
+        eprintln!("yui {} chỉ chạy trên Windows. Trên hệ này chỉ có yui check.", args.cmd);
+        ExitCode::from(4)
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{Args, read_script};
+    use std::io::{BufRead, Write};
+    use std::process::ExitCode;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use yui_core::command::{Line, parse_line, parse_script};
+    use yui_core::log::Log;
+    use yui_core::motion::Speed;
+    use yui_win::exec::{self, Options, Outcome, Report, Session};
+    use yui_win::focus::{self, Win};
+    use yui_win::state::{self, Control};
+    use yui_win::{desktop, input};
+
+    fn fail(msg: impl std::fmt::Display, code: u8) -> ExitCode {
+        eprintln!("{msg}");
+        ExitCode::from(code)
+    }
+
+    fn pick_target(args: &Args) -> Result<Win, String> {
+        if let Some(q) = &args.target {
+            let w = focus::find(q)?;
+            if let Some(d) = args.delay {
+                std::thread::sleep(Duration::from_secs_f64(d));
+            }
+            return Ok(w);
+        }
+        let d = args.delay.unwrap_or(3.0);
+        if d > 0.0 {
+            println!("Chuyển sang cửa sổ cần điều khiển trong {d} giây...");
+            std::thread::sleep(Duration::from_secs_f64(d));
+        }
+        let w = focus::foreground();
+        if w.is_null() {
+            return Err("không có cửa sổ nào ở trước".into());
+        }
+        Ok(w)
+    }
+
+    fn options(args: &Args) -> Result<Options, String> {
+        let speed = match &args.speed {
+            None => Speed::Balanced,
+            Some(s) => {
+                Speed::parse(s).ok_or_else(|| format!("--speed: \"{s}\" không phải deliberate, balanced hay fast"))?
+            }
+        };
+        Ok(Options {
+            speed,
+            verify: !args.no_verify,
+            native_frame: args.native,
+        })
+    }
+
+    fn log(args: &Args) -> Log {
+        if args.no_log {
+            return Log::off();
+        }
+        let path = args.log.clone().unwrap_or_else(|| "yui-log.jsonl".into());
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => Log::new(Box::new(f)),
+            Err(e) => {
+                eprintln!("không mở được log {path}: {e}; chạy tiếp không log");
+                Log::off()
+            }
+        }
+    }
+
+    fn session(args: &Args) -> Result<Session, String> {
+        let target = pick_target(args)?;
+        let s = Session::new(target, options(args)?, log(args))?;
+        println!("Cửa sổ đích: \"{}\"", focus::title(target));
+        Ok(s)
+    }
+
+    pub fn main(args: &Args) -> ExitCode {
+        if let Err(e) = exec::init() {
+            return fail(format!("Không khởi động được: {e}"), 1);
+        }
+        match args.cmd.as_str() {
+            "pos" => pos(),
+            "table" => table(args),
+            "do" => {
+                let Some(src) = &args.arg else {
+                    return fail("yui do \"<lệnh>\"", 3);
+                };
+                match parse_line(src) {
+                    Ok(command) => run(
+                        args,
+                        vec![Line {
+                            number: 1,
+                            source: src.trim().to_string(),
+                            command,
+                        }],
+                    ),
+                    Err(e) => fail(format!("Lỗi cú pháp: {e}"), 3),
+                }
+            }
+            "run" => {
+                let Some(path) = &args.arg else {
+                    return fail("yui run <file>", 3);
+                };
+                let text = match read_script(path) {
+                    Ok(t) => t,
+                    Err(e) => return fail(e, 3),
+                };
+                match parse_script(&text) {
+                    Ok(lines) if lines.is_empty() => fail("file không có lệnh nào", 3),
+                    Ok(lines) => run(args, lines),
+                    Err(e) => fail(format!("Lỗi cú pháp, {e}. Chưa chạy dòng nào."), 3),
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn pos() -> ExitCode {
+        let d = desktop::desktop();
+        let (x, y) = desktop::cursor();
+        let m = d.nearest(x as f64, y as f64);
+        println!("Chuột: {x},{y} (pixel vật lý)");
+        if let Some(m) = m {
+            let f = yui_core::coords::Frame::scaled(m.rect, yui_core::coords::IMAGE_LONG_SIDE);
+            let (ix, iy) = f.to_image(x as f64, y as f64);
+            println!(
+                "Trên ảnh {}x{}: {ix},{iy}  (scale {:.0}%)",
+                f.width,
+                f.height,
+                m.scale * 100.0
+            );
+        }
+        for (i, m) in d.monitors.iter().enumerate() {
+            let r = m.rect;
+            println!(
+                "Màn {}: {},{} {}x{} scale {:.0}%{}",
+                i + 1,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                m.scale * 100.0,
+                if m.primary { " (chính)" } else { "" }
+            );
+        }
+        ExitCode::SUCCESS
+    }
+
+    fn table(args: &Args) -> ExitCode {
+        let s = match session(args) {
+            Ok(s) => s,
+            Err(e) => return fail(e, 1),
+        };
+        if args.json {
+            match serde_json::to_string_pretty(&serde_json::json!({
+                "window": focus::title(s.target),
+                "frame": s.frame,
+                "elements": s.table,
+            })) {
+                Ok(j) => println!("{j}"),
+                Err(e) => return fail(e, 1),
+            }
+        } else {
+            println!(
+                "Ảnh {}x{} phủ vùng {:?} (tọa độ dưới đây là pixel trên ảnh)",
+                s.frame.width, s.frame.height, s.frame.region
+            );
+            for l in s.table_lines() {
+                println!("{l}");
+            }
+            if s.table.is_empty() {
+                println!("(không có phần tử nào thao tác được)");
+            }
+        }
+        ExitCode::SUCCESS
+    }
+
+    fn print_report(line: &Line, r: &Report) {
+        let mut s = format!("✓ dòng {}: {}", line.number, line.source);
+        if let Some(v) = r.verdict {
+            s.push_str(&format!("  [{}]", v.text()));
+        }
+        if let Some(n) = &r.note {
+            s.push_str(&format!("  ({n})"));
+        }
+        println!("{s}");
+    }
+
+    /// Wait for the user's word while paused: Enter goes on, q quits. Esc
+    /// twice meanwhile also quits.
+    fn ask_resume(rx: &mpsc::Receiver<String>) -> bool {
+        print!("Enter để tiếp tục, q rồi Enter để thoát: ");
+        let _ = std::io::stdout().flush();
+        loop {
+            if state::control() == Control::Stopped {
+                println!();
+                return false;
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(s) => return !s.trim().eq_ignore_ascii_case("q"),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    fn run(args: &Args, lines: Vec<Line>) -> ExitCode {
+        let mut s = match session(args) {
+            Ok(s) => s,
+            Err(e) => return fail(e, 1),
+        };
+        println!(
+            "Chạy {} lệnh. Chạm chuột/phím để tạm dừng, Esc 2 lần để dừng hẳn.",
+            lines.len()
+        );
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for l in std::io::stdin().lock().lines() {
+                if tx.send(l.unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut from = 0;
+        loop {
+            match s.run(&lines, from, &mut print_report) {
+                Outcome::Done => {
+                    println!("Xong.");
+                    return ExitCode::SUCCESS;
+                }
+                Outcome::Failed { index, error } => {
+                    let l = &lines[index];
+                    return fail(
+                        format!(
+                            "✗ dòng {}: {}\n  Lỗi: {error}\n  Đã hủy các dòng sau và nhả hết phím, nút chuột.",
+                            l.number, l.source
+                        ),
+                        1,
+                    );
+                }
+                Outcome::Stopped { index } => {
+                    input::cleanup(true);
+                    return fail(format!("■ Dừng hẳn ở dòng {}.", lines[index].number), 2);
+                }
+                Outcome::Paused { index, redo } => {
+                    let l = &lines[index];
+                    println!(
+                        "⏸ Tạm dừng ở dòng {}: {} (bạn vừa chạm chuột hoặc phím). Đã nhả hết phím và nút chuột.",
+                        l.number, l.source
+                    );
+                    if !redo {
+                        println!("  Dòng này đã làm được một phần, khi tiếp tục sẽ chạy từ dòng sau.");
+                    }
+                    if !ask_resume(&rx) {
+                        return fail("■ Đã thoát.", 2);
+                    }
+                    println!("Tiếp tục sau 2 giây, đừng chạm chuột...");
+                    std::thread::sleep(Duration::from_secs(2));
+                    if state::control() == Control::Stopped {
+                        return fail("■ Đã thoát.", 2);
+                    }
+                    s.resume();
+                    from = if redo { index } else { index + 1 };
+                    if from >= lines.len() {
+                        println!("Xong.");
+                        return ExitCode::SUCCESS;
+                    }
+                }
+            }
+        }
+    }
+}
