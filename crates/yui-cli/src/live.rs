@@ -1250,6 +1250,10 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                 }
                 AgentEvent::Said(t) => {
+                    // Yui answers: the user's sentence is complete.
+                    if !heard.is_empty() && !speaking {
+                        finish_heard(&mut heard, &out, &mut request, &remember);
+                    }
                     said.push_str(&t);
                     out.line('Y', said.trim());
                     // Long answers: show each finished sentence.
@@ -1273,6 +1277,9 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 AgentEvent::Call(call) => {
                     since = Instant::now();
+                    if !heard.is_empty() && !speaking {
+                        finish_heard(&mut heard, &out, &mut request, &remember);
+                    }
                     let Some(c) = conn.as_mut() else { break };
                     let reply = |c: &mut Conn, r: Value, when| {
                         let _ = c.live.send(realtime::tool_response(&call.id, &call.name, r, when));
@@ -1294,9 +1301,6 @@ pub fn main(args: &Args) -> ExitCode {
                                     Scheduling::WhenIdle,
                                 );
                             } else {
-                                if call.name == "act" || call.name == "draw" {
-                                    out.line('T', &call.arg("lines").replace('\n', " · "));
-                                }
                                 queue.push_back(call);
                             }
                         }
