@@ -890,6 +890,8 @@ impl Hands {
             Some(i) => (&line[..i], &line[i..]),
             None => (line, ""),
         };
+        // `@"t1"`: the quote follows its @ with no space between.
+        let sep = if head.ends_with('@') { "" } else { " " };
         let mut toks: Vec<String> = head.split_whitespace().map(String::from).collect();
         let Some(verb) = toks.first().map(|v| v.to_lowercase()) else {
             return Ok(line.to_string());
@@ -923,7 +925,7 @@ impl Hands {
                 }
                 i += 1;
             }
-            return Ok(format!("{} {tail}", out.join(" ")).trim().to_string());
+            return Ok(format!("{}{sep}{tail}", out.join(" ")).trim().to_string());
         }
         // Draw lines: numbers by position for each verb. "CX,CY,R" and
         // "X,Y" split into numbers; Skydive's "width N" / "id NAME" are
@@ -1005,14 +1007,14 @@ impl Hands {
             ("label" | "card" | "text", 2) | ("point", 2) => {
                 let (x, y) = at(0)?;
                 if verb == "point" {
-                    return Ok(format!("point {x},{y} {tail}").trim().to_string());
+                    return Ok(format!("point {x},{y}{sep}{tail}").trim().to_string());
                 }
                 put(0, x as i64);
                 put(1, y as i64);
             }
             _ => return Ok(line.to_string()),
         }
-        Ok(format!("{} {tail}", toks.join(" ")).trim().to_string())
+        Ok(format!("{}{sep}{tail}", toks.join(" ")).trim().to_string())
     }
 
     /// Turn `@"..."` into a point.
@@ -2005,6 +2007,9 @@ pub fn main(args: &Args) -> ExitCode {
     // The whole of Yui's current turn, and whether it called a tool: a turn
     // that only says what it will do gets one reminder to do it.
     let mut turn_said = String::new();
+    // The last tool that finished, kept in the snapshot taken when the
+    // next one starts.
+    let mut last_done = (String::new(), String::new());
     let mut called_in_turn = false;
     let mut nudged = false;
     let mut frames_sent = 0u32;
@@ -2234,7 +2239,8 @@ pub fn main(args: &Args) -> ExitCode {
                 let recent = mem.as_ref().and_then(|m| m.recent_talk(400).ok()).unwrap_or_default();
                 let handoff = mem.as_ref().and_then(|m| m.last_checkpoint().ok().flatten());
                 let state_md = mem.as_ref().and_then(|m| m.read("state.md").ok().flatten());
-                if let Some(note) = recovery_note.take() {
+                // Again for each new session until Yui acts on it.
+                if let Some(note) = recovery_note.clone() {
                     trace::hop(
                         L::Memory,
                         L::Live,
@@ -2523,6 +2529,7 @@ pub fn main(args: &Args) -> ExitCode {
                         if ok { None } else { image.as_deref() },
                     );
                     if let Some(m) = &mem {
+                        last_done = (name.to_string(), result.clone());
                         let snap = json!({
                             "recent": m.recent_talk(8).unwrap_or_default(),
                             "last_tool": name,
@@ -2656,10 +2663,13 @@ pub fn main(args: &Args) -> ExitCode {
                         "recent": m.recent_talk(8).unwrap_or_default(),
                         "running_tool": call.name,
                         "running_args": call.args,
+                        "last_tool": (!last_done.0.is_empty()).then_some(&last_done.0),
+                        "last_result": (!last_done.0.is_empty()).then_some(&last_done.1),
                     });
                     let _ = m.snapshot(&snap.to_string());
                     let _ = m.finish("running");
                 }
+                recovery_note = None;
                 busy = Some((call, Instant::now(), false));
             }
         }
@@ -3237,6 +3247,21 @@ fn recovery_text(p: &memory::Paused) -> String {
     if let Some(s) = &p.state_md {
         t.push_str(&format!("\nstate.md: {s}"));
     }
+    if let Ok(v) = serde_json::from_str::<Value>(&p.snapshot) {
+        if let (Some(tool), Some(res)) = (v["last_tool"].as_str(), v["last_result"].as_str()) {
+            t.push_str(&format!(
+                "\nAlready DONE before the kill (do not do it again): {tool}: {}",
+                res.chars().take(600).collect::<String>()
+            ));
+        }
+        if let Some(tool) = v["running_tool"].as_str() {
+            t.push_str(&format!(
+                "\nUnder way at the kill (may be partly done; check the screen): {tool} {}",
+                v["running_args"]
+            ));
+        }
+    }
+    t.push_str("\nBefore you tell the user a result, read it off the screen (check) and say what it shows.");
     if !p.snapshot.is_empty() {
         let snap: String = p.snapshot.chars().take(4000).collect();
         t.push_str(&format!("\nLast snapshot: {snap}"));
