@@ -38,6 +38,35 @@ static CLOCK: OnceLock<Instant> = OnceLock::new();
 static LAST_ESC_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_X: AtomicI64 = AtomicI64::new(i64::MIN);
 static LAST_Y: AtomicI64 = AtomicI64::new(i64::MIN);
+static LAST_TOUCH_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+static PRESSES: AtomicU64 = AtomicU64::new(0);
+static LAST_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How many keys and mouse buttons the user has pressed (not moves, not
+/// Esc): a guide step waits for this to change.
+pub fn presses() -> u64 {
+    PRESSES.load(Ordering::SeqCst)
+}
+
+/// Milliseconds since the user's last press.
+pub fn ms_since_press() -> u64 {
+    now_ms().saturating_sub(LAST_PRESS_MS.load(Ordering::SeqCst))
+}
+
+fn user_pressed() {
+    LAST_PRESS_MS.store(now_ms(), Ordering::SeqCst);
+    PRESSES.fetch_add(1, Ordering::SeqCst);
+    user_touched();
+}
+
+/// Milliseconds since the user last used their mouse or keyboard
+/// (u64::MAX if never).
+pub fn ms_since_touch() -> u64 {
+    match LAST_TOUCH_MS.load(Ordering::SeqCst) {
+        u64::MAX => u64::MAX,
+        t => now_ms().saturating_sub(t),
+    }
+}
 
 fn now_ms() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -49,12 +78,17 @@ fn user_touched() {
         state::answer_confirm(false);
         return;
     }
-    if state::control() == Control::Driving {
+    LAST_TOUCH_MS.store(now_ms(), Ordering::SeqCst);
+    if state::control() == Control::Driving && state::acting() {
         state::pause();
     }
 }
 
 fn escape() {
+    if state::showing() {
+        state::set_showing(false);
+        return;
+    }
     let c = state::control();
     if c == Control::Idle || c == Control::Stopped {
         return;
@@ -91,7 +125,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             } else if k.vkCode == VK_ESCAPE {
                 escape();
             } else {
-                user_touched();
+                user_pressed();
             }
         }
     }
@@ -114,7 +148,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
                     }
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                    user_touched()
+                    user_pressed()
                 }
                 _ => {}
             }

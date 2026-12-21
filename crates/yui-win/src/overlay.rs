@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, FW_SEMIBOLD, GetTextExtentPoint32W,
-    HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD,
+    GetTextExtentPoint32W, HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,6 +35,7 @@ use crate::desktop;
 use crate::state;
 use yui_core::art::{self, Canvas, CursorLook, RIPPLE_MS, WHITE};
 use yui_core::coords::Desktop;
+use yui_core::draw::Mask;
 
 pub const PILL_TEXT: &str = "Yui đang điều khiển · Esc 2 lần để dừng";
 
@@ -63,17 +65,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 /// A 32-bit top-down DIB selected into a memory DC.
-struct Surface {
+pub(crate) struct Surface {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u32,
-    w: usize,
-    h: usize,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
 }
 
 impl Surface {
-    fn new(w: usize, h: usize) -> Option<Surface> {
+    pub(crate) fn new(w: usize, h: usize) -> Option<Surface> {
         // SAFETY: standard GDI calls; every object is released in Drop.
         unsafe {
             let dc = CreateCompatibleDC(None);
@@ -109,17 +111,17 @@ impl Surface {
         }
     }
 
-    fn pixels(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels(&mut self) -> &mut [u32] {
         // SAFETY: the DIB holds w*h 32-bit pixels for the surface's lifetime.
         unsafe { std::slice::from_raw_parts_mut(self.bits, self.w * self.h) }
     }
 
-    fn put(&mut self, c: &Canvas) {
+    pub(crate) fn put(&mut self, c: &Canvas) {
         self.pixels().copy_from_slice(&c.px);
     }
 
     /// Push to a layered window at a screen position.
-    fn present(&self, hwnd: HWND, x: i32, y: i32) {
+    pub(crate) fn present(&self, hwnd: HWND, x: i32, y: i32) {
         let dst = POINT { x, y };
         let size = SIZE {
             cx: self.w as i32,
@@ -160,7 +162,25 @@ impl Drop for Surface {
     }
 }
 
-fn make_window(title: PCWSTR) -> Option<HWND> {
+fn register_class() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: registering our own window class once per process.
+        unsafe {
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: module.into(),
+                lpszClassName: w!("YuiPointerLayer"),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        }
+    });
+}
+
+pub(crate) fn make_window(title: PCWSTR) -> Option<HWND> {
+    register_class();
     // SAFETY: a click-through, never-activated popup of our own class.
     unsafe {
         let module = GetModuleHandleW(None).ok()?;
@@ -182,6 +202,60 @@ fn make_window(title: PCWSTR) -> Option<HWND> {
         // Hidden from screenshots, recordings and screen sharing.
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         Some(hwnd)
+    }
+}
+
+/// Text as a coverage mask (GDI, Segoe UI), `px` tall, for layer 1.
+pub(crate) fn text_mask(text: &str, px: f64, bold: bool) -> Mask {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: a scratch DC and font, released below.
+    unsafe {
+        let font = CreateFontW(
+            -(px.round() as i32).max(6),
+            0,
+            0,
+            0,
+            if bold { FW_BOLD.0 as i32 } else { FW_SEMIBOLD.0 as i32 },
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            FF_DONTCARE.0 as u32,
+            w!("Segoe UI"),
+        );
+        let Some(probe) = Surface::new(1, 1) else {
+            let _ = DeleteObject(font.into());
+            return Mask::default();
+        };
+        let old = SelectObject(probe.dc, font.into());
+        let mut ext = SIZE::default();
+        let _ = GetTextExtentPoint32W(probe.dc, &wide, &mut ext);
+        SelectObject(probe.dc, old);
+        drop(probe);
+        let (w, h) = ((ext.cx.max(1)) as usize, (ext.cy.max(1)) as usize);
+        let Some(mut m) = Surface::new(w, h) else {
+            let _ = DeleteObject(font.into());
+            return Mask::default();
+        };
+        m.pixels().fill(0);
+        let old = SelectObject(m.dc, font.into());
+        SetBkMode(m.dc, TRANSPARENT);
+        SetTextColor(m.dc, COLORREF(0x00FF_FFFF));
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        let mut buf = wide.clone();
+        DrawTextW(m.dc, &mut buf, &mut rc, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(m.dc, old);
+        let _ = DeleteObject(font.into());
+        let data = m.pixels().iter().map(|p| ((p >> 8) & 0xFF) as u8).collect();
+        Mask { w, h, data }
     }
 }
 
@@ -257,7 +331,7 @@ pub fn start() -> Result<(), String> {
         .map_err(|e| format!("overlay: {e}"))
 }
 
-fn pump() {
+pub(crate) fn pump() {
     let mut msg = MSG::default();
     // SAFETY: draining this thread's queue.
     unsafe {
@@ -269,17 +343,6 @@ fn pump() {
 }
 
 fn run() {
-    // SAFETY: registering our own window class once.
-    unsafe {
-        let module = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: module.into(),
-            lpszClassName: w!("YuiPointerLayer"),
-            ..Default::default()
-        };
-        RegisterClassW(&wc);
-    }
     let (Some(cursor_wnd), Some(pill_wnd)) = (make_window(w!("Yui pointer")), make_window(w!("Yui pill"))) else {
         return;
     };

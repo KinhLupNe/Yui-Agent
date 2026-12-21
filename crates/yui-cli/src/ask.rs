@@ -45,8 +45,14 @@ fn remember(req: &str) {
     }
 }
 
+/// Slots tried in one turn when every slot is marked busy.
+const ALL_BUSY_TRIES: usize = 3;
+
+/// How long a guide step waits for the user to do it.
+const GUIDE_WAIT_SECS: u64 = 90;
+
 /// How long a model that answered "busy" is skipped.
-const BUSY_SECS: u64 = 10 * 60;
+const BUSY_SECS: u64 = 2 * 60;
 
 fn busy_path() -> Option<std::path::PathBuf> {
     std::env::var("LOCALAPPDATA")
@@ -61,7 +67,8 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Recent "busy" marks: (unix secs, model), lines "<secs> <model>".
+/// Busy marks still in force: (skip until, unix secs; model), lines
+/// "<until> <model>".
 fn busy_marks() -> Vec<(u64, String)> {
     let Some(text) = busy_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
         return Vec::new();
@@ -70,20 +77,45 @@ fn busy_marks() -> Vec<(u64, String)> {
     text.lines()
         .filter_map(|l| l.split_once(' '))
         .filter_map(|(t, m)| Some((t.parse::<u64>().ok()?, m.trim().to_string())))
-        .filter(|(t, _)| now.saturating_sub(*t) < BUSY_SECS)
+        .filter(|(t, _)| *t > now)
         .collect()
 }
 
-fn mark_busy(model: &str) {
+/// Skip `model` for `secs` (BUSY_SECS for an overload, the quota's own
+/// "retry in" when it ran out).
+fn mark_busy(model: &str, secs: u64) {
     let Some(p) = busy_path() else { return };
     let mut lines: Vec<String> = busy_marks()
         .into_iter()
         .filter(|(_, m)| m != model)
         .map(|(t, m)| format!("{t} {m}"))
         .collect();
-    lines.push(format!("{} {model}", now_secs()));
+    lines.push(format!("{} {model}", now_secs() + secs));
     let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
     let _ = std::fs::write(p, lines.join("\n"));
+}
+
+/// Slots marked busy are left out while a free one remains; with none
+/// free, all are kept, the one free soonest first.
+fn free_first(slots: Vec<String>, marks: &[(u64, String)]) -> Vec<String> {
+    let until = |s: &String| marks.iter().find(|(_, b)| b == s).map_or(0, |(t, _)| *t);
+    let free: Vec<String> = slots.iter().filter(|s| until(s) == 0).cloned().collect();
+    if !free.is_empty() {
+        return free;
+    }
+    // All busy: a few tries at the ones free soonest, not every slot.
+    let mut all = slots;
+    all.sort_by_key(until);
+    all.truncate(ALL_BUSY_TRIES);
+    all
+}
+
+/// "gemini-3.8-flash#a1b2c3" → "gemini-3.8-flash (khóa a1b2c3)".
+fn show(slot: &str) -> String {
+    match gemini::split_slot(slot) {
+        (m, Some(fp)) => format!("{m} (khóa {fp})"),
+        (m, None) => m.to_string(),
+    }
 }
 
 fn model(var: &str, default: &str) -> String {
@@ -178,12 +210,14 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             planners.push(m.to_string());
         }
     }
-    // Models that were busy a moment ago go last, so they are tried only
-    // when nothing else answers.
-    // Among busy ones, the one marked longest ago is tried first.
+    // Every (model, key) slot, best model first, each key in turn.
     let marks = busy_marks();
-    planners.sort_by_key(|m| marks.iter().find(|(_, b)| b == m).map_or(0, |(t, _)| *t));
-    let decider_model = model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL);
+    let mut planners = free_first(brain.slots(&planners), &marks);
+    let decider_model = free_first(
+        brain.slots(&[model("YUI_DECIDER_MODEL", gemini::DECIDER_MODEL)]),
+        &marks,
+    )
+    .swap_remove(0);
 
     // The decider runs while the planner starts.
     let (dtx, drx) = mpsc::channel();
@@ -198,6 +232,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 thinking: Some("minimal".into()),
                 json: true,
                 max_tokens: 400,
+                image: None,
             };
             let out = brain
                 .generate(&decider_model, &r)
@@ -225,6 +260,9 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             );
         }
         if turn > 1 {
+            // The next turn starts only once the screen shows what the last
+            // action did (design 3.4), or after 1.5 s.
+            s.wait_screen_after_action(Duration::from_millis(1500));
             // Look again: the window in front now (unless it is the terminal).
             let fg = focus::foreground();
             let r = if !fg.is_null() && !focus::is_terminal(fg) && fg != s.target {
@@ -236,6 +274,12 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 note = Some(format!("không đọc được cửa sổ: {e}"));
             }
         }
+        let shot = s.screenshot(Duration::from_millis(400));
+        if turn == 1
+            && let Some(e) = &s.eyes_error
+        {
+            s.log_note(Stage::Model, format!("không chụp được màn hình, chỉ gửi bảng: {e}"));
+        }
         let obs = Observation {
             request: req.to_string(),
             window_title: focus::title(s.target),
@@ -246,6 +290,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             history: history.clone(),
             turn,
             note: note.take(),
+            has_image: shot.is_some(),
+            shapes: s.shapes(),
         };
         let r = Request {
             system: prompt::PLANNER_SYSTEM.into(),
@@ -253,14 +299,17 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             thinking: Some("low".into()),
             json: false,
             max_tokens: 2048,
+            image: shot,
         };
 
         let mut s_notes: Vec<String> = Vec::new();
-        let mut busy_now: Vec<String> = Vec::new();
+        let mut busy_now: Vec<(String, u64)> = Vec::new();
         let mut stream = LineStream::new();
         let mut guard = StreamGuard::new();
         let mut end: Option<TurnEnd> = None;
         let mut ran = 0usize;
+        // Only shapes this turn (a guide step that forgot its wait).
+        let mut shown_only = true;
         let mut on_item = |item: Item, s: &mut Session, history: &mut Vec<prompt::Step>| -> bool {
             if end.is_some() {
                 return false;
@@ -303,6 +352,19 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                     end = Some(TurnEnd::Done(summary.clone()));
                     return false;
                 }
+                Command::WaitUser { hint } => {
+                    println!("👉 {hint} (Yui chờ bạn làm bước này, Esc để tắt)");
+                    if s.wait_user(hint, Duration::from_secs(GUIDE_WAIT_SECS)) {
+                        history.push(prompt::Step {
+                            line: source,
+                            result: "người dùng đã làm bước này; hình cũ đã xoá, màn hình mới ở dưới".into(),
+                        });
+                        end = Some(TurnEnd::More);
+                    } else {
+                        end = Some(TurnEnd::Done("Đã tắt hướng dẫn.".into()));
+                    }
+                    return false;
+                }
                 _ => {}
             }
             // The decider is waited for before the first action with an effect.
@@ -343,6 +405,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                 command,
             };
             ran += 1;
+            shown_only &= line.command.is_overlay();
             match s.step(&line) {
                 Step::Ok(r) => {
                     print_report(&line, &r);
@@ -407,7 +470,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             &mut |m, e, ms| {
                 s_notes.push(format!("planner {m} lỗi sau {ms:.0} ms: {e}"));
                 if Gemini::worth_another(e) {
-                    busy_now.push(m.to_string());
+                    busy_now.push((m.to_string(), Gemini::quota_wait(e).unwrap_or(BUSY_SECS)));
                 }
             },
         );
@@ -415,8 +478,8 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             s.log_note(Stage::Model, n);
         }
         // Busy models go last, for this run and the next few minutes.
-        for m in busy_now.drain(..) {
-            mark_busy(&m);
+        for (m, secs) in busy_now.drain(..) {
+            mark_busy(&m, secs);
             planners.retain(|p| *p != m);
             planners.push(m);
         }
@@ -429,7 +492,7 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         match &streamed {
             Ok((used, t)) => {
                 if *used != planners[0] {
-                    println!("↪ {} đang bận, đã dùng {used}.", planners[0]);
+                    println!("↪ {} đang bận, đã dùng {}.", show(&planners[0]), show(used));
                     // Stay on the model that answered for later turns.
                     planners.retain(|m| m != used);
                     planners.insert(0, used.clone());
@@ -446,6 +509,9 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
             Err(e) => {
                 s.log_note(Stage::Model, format!("planner lỗi: {e}"));
                 if end.is_none() {
+                    if let Some(msg) = Gemini::quota_message(e) {
+                        break fail(format!("✗ {msg}"), 1);
+                    }
                     if !Gemini::worth_another(e) {
                         break fail(format!("✗ Gọi model lỗi: {e}"), 1);
                     }
@@ -457,6 +523,22 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
                     end = Some(TurnEnd::Failed);
                 }
             }
+        }
+        // A turn that only drew shapes is a guide step: wait for the user
+        // instead of asking the model again at once.
+        if end.is_none() && ran > 0 && shown_only {
+            println!("👉 Làm theo hình Yui vừa chỉ (Yui chờ bạn, Esc để tắt)");
+            end = Some(
+                if s.wait_user("Làm theo hình Yui vừa chỉ", Duration::from_secs(GUIDE_WAIT_SECS)) {
+                    history.push(prompt::Step {
+                        line: "(chờ người dùng)".into(),
+                        result: "người dùng đã làm bước này; hình cũ đã xoá, màn hình mới ở dưới".into(),
+                    });
+                    TurnEnd::More
+                } else {
+                    TurnEnd::Done("Đã tắt hướng dẫn.".into())
+                },
+            );
         }
         let end = end.unwrap_or(if ran == 0 { TurnEnd::Empty } else { TurnEnd::More });
         match end {
@@ -493,6 +575,11 @@ fn plan(args: &Args, s: &mut Session, brain: &Arc<Gemini>, req: &str, rx: &mpsc:
         }
         turn += 1;
     };
+    // Drawings (Guide mode) stay up until Esc or 30 s.
+    if code == ExitCode::SUCCESS && !s.shapes().is_empty() {
+        println!("🖍 Hình đang hiện trên màn hình. Esc để tắt (tự tắt sau 30 giây).");
+        s.linger(Duration::from_secs(30));
+    }
     s.end();
     code
 }

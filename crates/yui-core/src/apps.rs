@@ -34,6 +34,12 @@ const ALIASES: &[(&[&str], &str)] = &[
         ],
         "explorer",
     ),
+    (&["downloads", "download", "tai ve", "tai xuong"], "shell:Downloads"),
+    (&["documents", "tai lieu"], "shell:Personal"),
+    (&["desktop", "man hinh nen"], "shell:Desktop"),
+    (&["pictures", "anh", "hinh anh"], "shell:My Pictures"),
+    (&["music", "nhac"], "shell:My Music"),
+    (&["videos", "video"], "shell:My Video"),
     (&["paint", "ve"], "mspaint"),
     (&["terminal", "dong lenh"], "wt"),
     (&["task manager", "quan ly tac vu"], "taskmgr"),
@@ -45,9 +51,39 @@ const ALIASES: &[(&[&str], &str)] = &[
     (&["vs code", "vscode", "visual studio code"], "code"),
 ];
 
+/// Well-known sites, opened in the browser when no installed app has the
+/// name ("mở youtube").
+const SITES: &[(&[&str], &str)] = &[
+    (&["youtube", "yt"], "https://www.youtube.com"),
+    (&["facebook", "fb"], "https://www.facebook.com"),
+    (&["messenger"], "https://www.messenger.com"),
+    (&["gmail", "mail", "email", "thu dien tu"], "https://mail.google.com"),
+    (&["google"], "https://www.google.com"),
+    (&["google drive", "drive"], "https://drive.google.com"),
+    (&["google maps", "maps", "ban do"], "https://maps.google.com"),
+    (&["google docs", "docs"], "https://docs.google.com"),
+    (&["google sheets", "sheets"], "https://sheets.google.com"),
+    (&["tiktok"], "https://www.tiktok.com"),
+    (&["instagram"], "https://www.instagram.com"),
+    (&["twitter", "x"], "https://x.com"),
+    (&["github"], "https://github.com"),
+    (&["chatgpt"], "https://chatgpt.com"),
+    (&["claude"], "https://claude.ai"),
+    (&["gemini"], "https://gemini.google.com"),
+    (&["zalo"], "https://chat.zalo.me"),
+    (&["shopee"], "https://shopee.vn"),
+    (&["netflix"], "https://www.netflix.com"),
+    (&["spotify"], "https://open.spotify.com"),
+    (&["vnexpress"], "https://vnexpress.net"),
+];
+
 fn is_url(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
-    l.contains("://") || l.starts_with("www.") || l.starts_with("ms-settings:") || l.starts_with("mailto:")
+    l.contains("://")
+        || l.starts_with("www.")
+        || l.starts_with("ms-settings:")
+        || l.starts_with("mailto:")
+        || l.starts_with("shell:")
 }
 
 fn looks_like_path(s: &str) -> bool {
@@ -115,6 +151,10 @@ pub fn resolve(what: &str, shortcuts: &[(String, String)]) -> Launch {
     {
         return l;
     }
+    let site = f.strip_prefix("trang ").unwrap_or(&f);
+    if let Some((_, url)) = SITES.iter().find(|(names, _)| names.contains(&site)) {
+        return Launch::Url(url.to_string());
+    }
     Launch::Command(w.to_string())
 }
 
@@ -159,6 +199,21 @@ mod tests {
     }
 
     #[test]
+    fn known_folders() {
+        assert_eq!(resolve("Downloads", &[]), Launch::Url("shell:Downloads".into()));
+        assert_eq!(resolve("YouTube", &[]), Launch::Url("https://www.youtube.com".into()));
+        assert_eq!(
+            resolve("trang facebook", &[]),
+            Launch::Url("https://www.facebook.com".into())
+        );
+        // An installed app wins over the site.
+        let zalo = vec![("Zalo".to_string(), "C:\\z.lnk".to_string())];
+        assert_eq!(resolve("zalo", &zalo), Launch::Shortcut("C:\\z.lnk".into()));
+        assert_eq!(resolve("tài liệu", &[]), Launch::Url("shell:Personal".into()));
+        assert_eq!(resolve("thư mục", &[]), Launch::Command("explorer".into()));
+    }
+
+    #[test]
     fn shortcuts_by_name() {
         let l = lnks();
         assert_eq!(resolve("zalo", &l), Launch::Shortcut(r"C:\Start\Zalo.lnk".into()));
@@ -170,7 +225,8 @@ mod tests {
             resolve("google", &l),
             Launch::Shortcut(r"C:\Start\Google Chrome.lnk".into())
         );
-        assert_eq!(resolve("Spotify", &l), Launch::Command("Spotify".into()));
+        assert_eq!(resolve("Spotify", &l), Launch::Url("https://open.spotify.com".into()));
+        assert_eq!(resolve("Foobar2000", &l), Launch::Command("Foobar2000".into()));
     }
 
     #[test]

@@ -74,7 +74,7 @@ impl Canvas {
 
     /// Fill by a signed distance function (negative inside), anti-aliased,
     /// visiting only the box `[x0, x1) x [y0, y1)`.
-    fn fill_sdf(&mut self, bx: (f64, f64, f64, f64), c: Rgba, sdf: impl Fn(f64, f64) -> f64) {
+    pub(crate) fn fill_sdf(&mut self, bx: (f64, f64, f64, f64), c: Rgba, sdf: impl Fn(f64, f64) -> f64) {
         let x0 = bx.0.floor().max(0.0) as usize;
         let y0 = bx.1.floor().max(0.0) as usize;
         let x1 = (bx.2.ceil().max(0.0) as usize).min(self.w);

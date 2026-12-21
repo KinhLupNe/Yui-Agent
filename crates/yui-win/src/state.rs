@@ -39,6 +39,19 @@ pub fn set_control(c: Control) {
     CONTROL.store(c as u8, Ordering::SeqCst);
 }
 
+/// Set while a command line runs. The user's own mouse and keyboard pause
+/// Yui only then: while the model thinks they are free to use the
+/// computer.
+static ACTING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_acting(on: bool) {
+    ACTING.store(on, Ordering::SeqCst);
+}
+
+pub fn acting() -> bool {
+    ACTING.load(Ordering::SeqCst)
+}
+
 /// Pause only from Driving (a pause never undoes a stop).
 pub fn pause() {
     let _ = CONTROL.compare_exchange(
@@ -163,4 +176,15 @@ pub fn set_pill(text: Option<String>, kind: PillKind) {
     p.text = text;
     p.kind = kind;
     p.version += 1;
+}
+
+/// Drawings stay up for the user after a run (Guide mode); Esc ends it.
+static SHOWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_showing(on: bool) {
+    SHOWING.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn showing() -> bool {
+    SHOWING.load(std::sync::atomic::Ordering::SeqCst)
 }

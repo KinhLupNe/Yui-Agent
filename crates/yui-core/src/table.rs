@@ -322,10 +322,58 @@ pub fn check_stale(e: &Element, now: &Recheck) -> Result<(), String> {
     Ok(())
 }
 
+/// Locating by image (design 4.1 step D): a point the model picked on the
+/// screenshot is pulled onto the smallest element of the table that holds
+/// it, so the click lands on the control's centre rather than its edge.
+/// Large elements (a document, a pane) are not snapped to: clicking their
+/// centre would land somewhere else entirely. Sizes are physical pixels;
+/// `max` is the largest (w, h) that still counts as one control.
+pub fn snap(elements: &[Element], x: f64, y: f64, max: (i32, i32)) -> Option<&Element> {
+    elements
+        .iter()
+        .filter(|e| e.rect.contains(x, y) && e.rect.w <= max.0 && e.rect.h <= max.1 && !e.rect.is_empty())
+        .min_by_key(|e| e.rect.w as i64 * e.rect.h as i64)
+}
+
+/// The size of a "control" for `snap` at a monitor scale.
+pub fn snap_limit(scale: f64) -> (i32, i32) {
+    ((360.0 * scale) as i32, (120.0 * scale) as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coords::IMAGE_LONG_SIDE;
+
+    #[test]
+    fn snapping_to_the_smallest_control() {
+        let el = |id: u32, rect: Rect| Element {
+            id,
+            role: "button",
+            role_id: role::BUTTON,
+            name: format!("e{id}"),
+            automation_id: String::new(),
+            value: None,
+            rect,
+            ancestor: None,
+            dialog: None,
+            password: false,
+            handle: 0,
+        };
+        let els = vec![
+            el(1, Rect::new(0, 0, 1000, 800)),
+            el(2, Rect::new(100, 100, 300, 40)),
+            el(3, Rect::new(120, 105, 30, 30)),
+        ];
+        let lim = snap_limit(1.0);
+        assert_eq!(snap(&els, 130.0, 110.0, lim).map(|e| e.id), Some(3));
+        assert_eq!(snap(&els, 300.0, 110.0, lim).map(|e| e.id), Some(2));
+        assert_eq!(
+            snap(&els, 600.0, 600.0, lim).map(|e| e.id),
+            None,
+            "only the big pane holds it"
+        );
+    }
 
     fn node(role: i32, name: &str, rect: Rect) -> RawNode {
         RawNode {

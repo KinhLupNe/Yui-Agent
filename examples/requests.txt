@@ -1,0 +1,71 @@
+# Sample requests for Yui and where each must go (design 10, phase 2).
+# "<request> => <expected>". Expected is "model" (the planner handles it),
+# "repeat", or the fast-path commands joined by " ; ".
+# Checked offline by: cargo test -p yui-core samples
+
+# Typing
+gõ xin chào Việt Nam => type "xin chào Việt Nam"
+gõ Hôm nay trời đẹp quá => type "Hôm nay trời đẹp quá"
+gõ "trong ngoặc kép" => type "trong ngoặc kép"
+nhập test@example.com => type "test@example.com"
+gõ mai đi học rồi về => type "mai đi học rồi về"
+
+# Scrolling
+cuộn xuống => scroll -5
+cuộn lên 3 lần => scroll 3
+cuộn xuống nhiều => scroll -15
+kéo xuống => scroll -5
+lướt lên => scroll 5
+
+# Volume
+tăng âm lượng => press VolumeUp ; press VolumeUp ; press VolumeUp ; press VolumeUp ; press VolumeUp
+giảm âm lượng 10 => press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown ; press VolumeDown
+tắt tiếng => press VolumeMute
+
+# Shortcuts
+tab tiếp => press Ctrl+Tab
+tab trước => press Ctrl+Shift+Tab
+mở tab mới => press Ctrl+T
+đóng tab => press Ctrl+W
+quay lại => press Alt+Left
+tải lại trang => press F5
+lưu => press Ctrl+S
+lưu lại giúp tôi => press Ctrl+S
+chép => press Ctrl+C
+dán => press Ctrl+V
+hoàn tác => press Ctrl+Z
+chọn tất cả => press Ctrl+A
+bấm Enter => press Enter
+nhấn Ctrl+Shift+T => press Ctrl+Shift+T
+bấm Esc => press Esc
+phóng to => press Ctrl+Plus
+thu nhỏ => press Ctrl+Minus
+
+# Opening
+mở Chrome => open "Chrome"
+mở máy tính => open "máy tính"
+mở cài đặt => open "cài đặt"
+mở notepad => open "notepad"
+mở Zalo giúp tôi => open "Zalo"
+open https://vnexpress.net => open "https://vnexpress.net"
+mở youtube.com => open "youtube.com"
+mở thư mục Downloads => open "Downloads"
+
+# Repeat
+làm lại => repeat
+lần nữa => repeat
+
+# Needs the planner
+viết hai câu thơ về mùa đông => model
+tìm vé máy bay rẻ nhất đi Đà Nẵng => model
+gửi email cho sếp báo nghỉ ốm => model
+mở file báo cáo tháng 11 rồi in ra => model
+mở Chrome và vào youtube => model
+đặt hẹn nha sĩ thứ sáu tuần sau => model
+tóm tắt trang này => model
+dịch đoạn này sang tiếng Anh => model
+xoá hết chữ trong file này => model
+tìm trên google thời tiết Hà Nội => model
+đổi hình nền máy tính => model
+khóa máy => model
+tắt máy tính => model
