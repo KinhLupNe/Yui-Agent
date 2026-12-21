@@ -1092,6 +1092,31 @@ impl Hands {
     /// The Frame Fence for a pointer line (button_plan 5): the window under
     /// the point must not be Yui or an Admin window, and the screen around
     /// the point must still look as it did in the frame the model saw.
+    /// Why a click or drag at picture numbers must not run: it lands on the
+    /// taskbar. None when it does not.
+    fn on_taskbar(&self, cmd: &Command) -> Option<String> {
+        let t = match cmd {
+            Command::Click { target, .. } => *target,
+            Command::Drag { from, to } => {
+                let s = self.s.as_ref()?;
+                let tb = focus::taskbar_rect()?;
+                let r = s.frame.region;
+                let hit = [*from, *to].into_iter().any(|t| {
+                    matches!(t, Target::Image { x, y } if tb.contains((r.x as f64) + x as f64, (r.y as f64) + y as f64))
+                });
+                return hit.then(|| "điểm kéo nằm trên thanh taskbar".to_string());
+            }
+            _ => None,
+        };
+        let Some(Target::Image { x, y }) = t else { return None };
+        let s = self.s.as_ref()?;
+        let tb = focus::taskbar_rect()?;
+        let r = s.frame.region;
+        tb.contains(r.x as f64 + x as f64, r.y as f64 + y as f64).then(|| {
+            "điểm bấm nằm trên thanh taskbar (sẽ mở một chương trình khác). Nếu đúng là muốn bấm một nút trên taskbar: find nó trước rồi click @\"t1\"; còn không thì nhìn lại ảnh mới và chỉ vào cửa sổ ứng dụng".to_string()
+        })
+    }
+
     fn fence_point(&self, cmd: &Command) -> Result<(), String> {
         let t = match cmd {
             Command::Click { target, .. } | Command::Scroll { target, .. } => *target,
@@ -1240,6 +1265,26 @@ impl Hands {
             if draw && !command.is_overlay() {
                 return (
                     format!("lỗi: draw chỉ để vẽ, dòng {} ({src}) là thao tác; dùng act", i + 1),
+                    false,
+                    None,
+                );
+            }
+            // A click at bare numbers that lands on the taskbar is almost
+            // always a miss meant for the app above it (and would open
+            // another program). Taskbar buttons are clicked by name: find
+            // them, then click @"t1".
+            if !draw
+                && !sources[i].contains(['@', '#'])
+                && let Some(e) = self.on_taskbar(&command)
+            {
+                trace::note(
+                    L::Hands,
+                    L::Hands,
+                    "chặn bấm số trên taskbar",
+                    &format!("dòng {}: {e}", i + 1),
+                );
+                return (
+                    format!("✗ dòng {} ({}): {e}. Chưa làm dòng nào.", i + 1, sources[i]),
                     false,
                     None,
                 );
