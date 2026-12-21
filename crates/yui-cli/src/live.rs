@@ -543,30 +543,36 @@ impl Hands {
         if self.uia.is_none() {
             self.uia = uia::Uia::new().ok();
         }
-        let roots = self.uia.as_mut()?.read(bar).ok()?;
-        let mut buttons = Vec::new();
-        let mut stack: Vec<&yui_core::table::RawNode> = roots.iter().collect();
-        while let Some(n) = stack.pop() {
-            let r = n.rect;
-            let inside = r.w > 4 && r.h > 4 && r.w <= 400 && r.h <= tb.h + 8 && tb.intersects(&r);
-            if inside && !n.offscreen && !n.name.trim().is_empty() {
-                buttons.push((n.name.clone(), r));
+        // The taskbar can still be moving (a centred one re-centres when
+        // the tray grows, e.g. the microphone icon appearing): read until
+        // the button stays put, at most ~1 s.
+        let mut last: Option<(String, yui_core::coords::Rect)> = None;
+        let mut count = 0;
+        for round in 0..5 {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(250));
             }
-            stack.extend(n.children.iter());
+            let (now, n) = self.taskbar_read(bar, tb, desc)?;
+            count = n;
+            let Some(now) = now else { break };
+            let still = last.as_ref().is_some_and(|(_, r)| *r == now.1);
+            last = Some(now);
+            if still {
+                break;
+            }
         }
-        let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
-        let Some(i) = pick_button(desc, &names) else {
+        let Some((name, r)) = last else {
             trace::hop(
                 L::Hands,
                 L::Hands,
                 "nút taskbar theo tên: không khớp, nhìn ảnh",
                 Some(t0.elapsed().as_secs_f64() * 1000.0),
                 None,
-                &format!("{} nút", buttons.len()),
+                &format!("{count} nút"),
             );
             return None;
         };
-        let (name, r) = &buttons[i];
+        let r = &r;
         let reg = self.s.as_ref()?.frame.region;
         let cx = (r.x + r.w / 2 - reg.x).max(0) as u32;
         let cy = (r.y + r.h / 2 - reg.y).max(0) as u32;
@@ -580,6 +586,31 @@ impl Hands {
             &format!("\"{name}\" ở {},{} {}x{} (px màn hình)", r.x, r.y, r.w, r.h),
         );
         Some(Place::Point(cx, cy, rad))
+    }
+
+    /// One read of the taskbar's buttons: the one `desc` names, if any,
+    /// and how many there were.
+    #[allow(clippy::type_complexity)]
+    fn taskbar_read(
+        &mut self,
+        bar: Win,
+        tb: yui_core::coords::Rect,
+        desc: &str,
+    ) -> Option<(Option<(String, yui_core::coords::Rect)>, usize)> {
+        let roots = self.uia.as_mut()?.read(bar).ok()?;
+        let mut buttons = Vec::new();
+        let mut stack: Vec<&yui_core::table::RawNode> = roots.iter().collect();
+        while let Some(n) = stack.pop() {
+            let r = n.rect;
+            let inside = r.w > 4 && r.h > 4 && r.w <= 400 && r.h <= tb.h + 8 && tb.intersects(&r);
+            if inside && !n.offscreen && !n.name.trim().is_empty() {
+                buttons.push((n.name.clone(), r));
+            }
+            stack.extend(n.children.iter());
+        }
+        let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
+        let n = buttons.len();
+        Some((pick_button(desc, &names).map(|i| buttons.swap_remove(i)), n))
     }
 
     /// The board's paper in picture px, when the board is open and shown.
@@ -2039,6 +2070,9 @@ pub fn main(args: &Args) -> ExitCode {
                     pending_board = Some(note);
                 }
                 Ok(Ctl::Text(t)) => {
+                    // A new request: Yui has not acted on it yet.
+                    called_in_turn = false;
+                    nudged = false;
                     // Typing this request is not "the user took over".
                     yui_win::hook::forget_touch();
                     trace::next_turn();
@@ -2368,6 +2402,8 @@ pub fn main(args: &Args) -> ExitCode {
                     match o {
                         VadOut::Start(pre) => {
                             speaking = true;
+                            called_in_turn = false;
+                            nudged = false;
                             trace::next_turn();
                             first_heard = true;
                             first_said = true;
@@ -2741,7 +2777,6 @@ pub fn main(args: &Args) -> ExitCode {
                         let _ = m.finish("idle");
                     }
                     turn_said.clear();
-                    called_in_turn = false;
                     if !heard.is_empty() && !speaking {
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
