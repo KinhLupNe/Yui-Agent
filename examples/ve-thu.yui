@@ -15,5 +15,5 @@ platter 60 420 520 550
 text 84 438 "Chữ trên ô kính" title2
 text 84 482 420 "Yui viết chữ thẳng lên màn hình, tự xuống dòng khi dài." callout
 card 980 200 260 "Thẻ có bề rộng cố định thì chữ tự xuống dòng cho dễ đọc." footnote
-text 560 30 "Tiêu đề lớn" largetitle yellow
+text 1040 530 "Tiêu đề lớn" largetitle yellow
 say "Đây là lời Yui nói, hiện thành chữ ở cuối màn hình."

@@ -35,7 +35,7 @@ Text size for card and text, after the text: largetitle title1 title2 title3 hea
 circle X Y R  |  line X1 Y1 X2 Y2         basic shapes
 erase @id  |  clear                       remove one shape / all
 wait "what to do"                        guide: wait for the user to do the shown step
-Numbers are separated by spaces: step 1 727 95 "File", not 727,95. Shapes take an optional colour last: accent red green blue yellow orange white secondary #RRGGBB. The bottom 140 pixels of the screen image are kept for Yui's captions: do not draw there. Units are screen image pixels.
+Numbers are separated by spaces: step 1 727 95 "File", not 727,95. Shapes take an optional colour last: accent red green blue yellow orange white secondary #RRGGBB. The bottom 140 pixels of the screen image are kept for Yui's captions, and a 60 pixel band at the top centre for Yui's status pill: do not draw there. Units are screen image pixels.
 
 TARGETS
 #N is a row of the element table: always prefer it. X,Y are pixels of the screen image (size given below): read them off the screenshot when no row fits, for example in apps without accessibility (games, canvases, some Electron apps). Yui pulls an X,Y click onto the control under it when there is one. +dx,-dy moves from the pointer, in physical pixels.

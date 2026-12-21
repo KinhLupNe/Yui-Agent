@@ -26,8 +26,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, HTTRANSPARENT, HWND_TOPMOST, MSG, PM_REMOVE, PeekMessageW,
     RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_NCHITTEST,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow,
+    UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -118,6 +119,52 @@ impl Surface {
 
     pub(crate) fn put(&mut self, c: &Canvas) {
         self.pixels().copy_from_slice(&c.px);
+    }
+
+    /// Copy rows `y0..y1` only.
+    pub(crate) fn put_rows(&mut self, c: &Canvas, y0: usize, y1: usize) {
+        let w = self.w;
+        let (y0, y1) = (y0.min(self.h), y1.min(self.h));
+        self.pixels()[y0 * w..y1 * w].copy_from_slice(&c.px[y0 * w..y1 * w]);
+    }
+
+    /// Push only the rows `y0..y1` (same window position and size as the
+    /// last full present): far cheaper for a caption typing out.
+    pub(crate) fn present_rows(&self, hwnd: HWND, x: i32, y: i32, y0: usize, y1: usize) {
+        let dst = POINT { x, y };
+        let size = SIZE {
+            cx: self.w as i32,
+            cy: self.h as i32,
+        };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let dirty = RECT {
+            left: 0,
+            top: y0 as i32,
+            right: self.w as i32,
+            bottom: y1 as i32,
+        };
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: HDC::default(),
+            pptDst: &dst,
+            psize: &size,
+            hdcSrc: self.dc,
+            pptSrc: &src,
+            crKey: COLORREF(0),
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: &dirty,
+        };
+        // SAFETY: our window and DC; every pointer outlives the call.
+        unsafe {
+            let _ = UpdateLayeredWindowIndirect(hwnd, &info);
+        }
     }
 
     /// Push to a layered window at a screen position.

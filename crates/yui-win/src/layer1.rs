@@ -149,12 +149,20 @@ pub fn busy() -> bool {
 
 type MaskCache = std::collections::HashMap<(String, u64, bool), Mask>;
 
+/// Blurred backdrops by panel rectangle: (frame seq, made at, backdrop).
+type BackdropCache = std::collections::HashMap<(i64, i64, i64, i64), (u64, Instant, Backdrop)>;
+
+/// A backdrop is blurred again at most this often (the screen under a
+/// panel rarely matters frame by frame).
+const BACKDROP_REFRESH: Duration = Duration::from_millis(700);
+
 struct Target<'a> {
     view: &'a View,
     origin: (i32, i32),
     /// Text masks by (text, size bits, bold): a caption types out over
     /// many frames and wrapping measures every word.
     cache: &'a mut MaskCache,
+    backdrops: &'a mut BackdropCache,
 }
 
 impl draw::Surface for Target<'_> {
@@ -186,7 +194,18 @@ impl draw::Surface for Target<'_> {
 
     fn backdrop(&mut self, (x, y, w, h): (f64, f64, f64, f64)) -> Option<Backdrop> {
         let frames = SCREEN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        let img = frames.latest()?.frame;
+        let kept = frames.latest()?;
+        let key = (x.round() as i64, y.round() as i64, w.round() as i64, h.round() as i64);
+        if let Some((seq, at, b)) = self.backdrops.get(&key)
+            && (*seq == kept.seq || at.elapsed() < BACKDROP_REFRESH)
+        {
+            return Some(b.clone());
+        }
+        if self.backdrops.len() > 64 {
+            self.backdrops.clear();
+        }
+        let seq = kept.seq;
+        let img = kept.frame;
         let f = &self.view.frame;
         if img.width != f.width as usize || img.height != f.height as usize {
             return None;
@@ -207,7 +226,9 @@ impl draw::Surface for Target<'_> {
             let start = (row * img.width + ix0) * 3;
             crop.extend_from_slice(img.data.get(start..start + cw * 3)?);
         }
-        Some(Backdrop::blurred(&crop, cw, ch, 2))
+        let b = Backdrop::blurred(&crop, cw, ch, 2);
+        self.backdrops.insert(key, (seq, Instant::now(), b.clone()));
+        Some(b)
     }
 
     fn text(&mut self, s: &str, px: f64, bold: bool) -> Mask {
@@ -228,63 +249,94 @@ fn run() {
     let Some(hwnd) = overlay::make_window(w!("Yui drawings")) else {
         return;
     };
-    let mut drawn: Option<(u64, Rect)> = None;
+    let mut drawn: Option<(u64, usize)> = None;
     let mut surface: Option<Surface> = None;
+    // Everything but the caption, and the frame as last shown.
+    let mut base: Option<Canvas> = None;
+    let mut work: Option<Canvas> = None;
     let mut shown = false;
     let mut topmost_at = Instant::now();
     let mut cache = MaskCache::new();
+    let mut backdrops = BackdropCache::new();
     loop {
         overlay::pump();
         let now = now_ms();
-        // Take what is needed under the lock, draw outside it.
-        let job = with(|l| {
-            let animating = l.scene.tick(now);
-            let empty = l.scene.is_empty();
-            let view = l.view.clone();
-            let dirty = animating || drawn.is_none_or(|(v, _)| v != l.version);
-            (empty, view, dirty, l.version)
+        let (empty, view, version, static_anim, caption_anim, count) = with(|l| {
+            l.scene.tick(now);
+            (
+                l.scene.is_empty(),
+                l.view.clone(),
+                l.version,
+                l.scene.static_animating(now),
+                l.scene.caption_animating(now),
+                l.scene.shapes().len(),
+            )
         });
-        let (empty, view, dirty, version) = job;
-        match (empty, view) {
-            (true, _) | (_, None) => {
-                if shown {
-                    hide(hwnd);
-                    shown = false;
-                    drawn = None;
-                }
-                std::thread::sleep(Duration::from_millis(40));
-                continue;
+        let Some(view) = view.filter(|_| !empty) else {
+            if shown {
+                hide(hwnd);
+                shown = false;
+                drawn = None;
+                base = None;
             }
-            (false, Some(view)) if dirty => {
-                let region = view.frame.region;
-                let mut canvas = Canvas::new(region.w.max(1) as usize, region.h.max(1) as usize);
-                let mut t = Target {
-                    view: &view,
-                    origin: (region.x, region.y),
-                    cache: &mut cache,
-                };
-                with(|l| draw::render(&mut canvas, &mut t, &l.scene, now));
-                if surface.as_ref().is_none_or(|s| s.w != canvas.w || s.h != canvas.h) {
-                    surface = Surface::new(canvas.w, canvas.h);
-                }
-                if let Some(s) = surface.as_mut() {
-                    s.put(&canvas);
+            std::thread::sleep(Duration::from_millis(40));
+            continue;
+        };
+        let region = view.frame.region;
+        // A shape that finished fading and left also needs a fresh frame.
+        let full = static_anim || drawn != Some((version, count)) || base.is_none();
+        if full || caption_anim {
+            let (cw, ch) = (region.w.max(1) as usize, region.h.max(1) as usize);
+            let mut t = Target {
+                view: &view,
+                origin: (region.x, region.y),
+                cache: &mut cache,
+                backdrops: &mut backdrops,
+            };
+            if full || base.as_ref().is_none_or(|b| b.w != cw || b.h != ch) {
+                let mut b = Canvas::new(cw, ch);
+                with(|l| draw::render_part(&mut b, &mut t, &l.scene, now, Some(false)));
+                base = Some(b);
+            }
+            let Some(b) = base.as_ref() else { continue };
+            let band = if full { 0 } else { draw::caption_band(ch, view.scale) };
+            let w = work.get_or_insert_with(|| Canvas::new(cw, ch));
+            if w.w != cw || w.h != ch {
+                *w = Canvas::new(cw, ch);
+            }
+            w.px[band * cw..].copy_from_slice(&b.px[band * cw..]);
+            with(|l| draw::render_part(w, &mut t, &l.scene, now, Some(true)));
+            if surface.as_ref().is_none_or(|s| s.w != cw || s.h != ch) {
+                surface = Surface::new(cw, ch);
+            }
+            if let Some(s) = surface.as_mut() {
+                if full {
+                    s.put(w);
                     s.present(hwnd, region.x, region.y);
-                }
-                drawn = Some((version, region));
-                if !shown {
-                    show(hwnd);
-                    shown = true;
+                } else {
+                    s.put_rows(w, band, ch);
+                    s.present_rows(hwnd, region.x, region.y, band, ch);
                 }
             }
-            _ => {}
+            drawn = Some((version, count));
+            if !shown {
+                show(hwnd);
+                shown = true;
+            }
         }
         if shown && topmost_at.elapsed() > Duration::from_secs(1) {
             show(hwnd);
             topmost_at = Instant::now();
         }
-        // ~30 frames a second while fading, slower when still.
-        std::thread::sleep(Duration::from_millis(if dirty { 33 } else { 60 }));
+        // ~30 frames a second while shapes fade, 20 while a caption types,
+        // slow when still.
+        std::thread::sleep(Duration::from_millis(if static_anim {
+            33
+        } else if caption_anim {
+            50
+        } else {
+            80
+        }));
     }
 }
 

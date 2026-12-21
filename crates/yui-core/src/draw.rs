@@ -693,6 +693,26 @@ impl Scene {
         id
     }
 
+    /// Whether a caption is typing out or fading (only the caption band
+    /// needs drawing again).
+    pub fn caption_animating(&self, now_ms: f64) -> bool {
+        self.shapes.iter().any(|p| match &p.shape {
+            Shape::Caption { text } => {
+                now_ms - p.born_ms < text.chars().count() as f64 / CAPTION_CPS * 1000.0 + FADE_IN_MS + 50.0
+                    || p.dying_ms.is_some_and(|d| now_ms - d < FADE_OUT_MS)
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether a shape other than a caption is fading in or out.
+    pub fn static_animating(&self, now_ms: f64) -> bool {
+        self.shapes.iter().any(|p| {
+            !matches!(p.shape, Shape::Caption { .. })
+                && (now_ms - p.born_ms < FADE_IN_MS || p.dying_ms.is_some_and(|d| now_ms - d < FADE_OUT_MS))
+        })
+    }
+
     /// Whether everything on screen is a caption (or nothing is).
     pub fn only_captions(&self) -> bool {
         self.shapes.iter().all(|p| matches!(p.shape, Shape::Caption { .. }))
@@ -1165,6 +1185,17 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
 
 /// Draw the whole scene at `now_ms`.
 pub fn render(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64) {
+    render_part(c, s, scene, now_ms, None);
+}
+
+/// The first canvas row a caption can reach (it sits above the taskbar).
+pub fn caption_band(canvas_h: usize, scale: f64) -> usize {
+    canvas_h.saturating_sub((380.0 * scale) as usize)
+}
+
+/// Draw only captions (`Some(true)`), only the rest (`Some(false)`), or
+/// everything (`None`).
+pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64, captions: Option<bool>) {
     // Panels and text underneath, marks (boxes, arrows, labels) above them,
     // the caption on top.
     let layer = |sh: &Shape| match sh {
@@ -1175,6 +1206,9 @@ pub fn render(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64) {
     let mut order: Vec<&Placed> = scene.shapes().iter().collect();
     order.sort_by_key(|p| layer(&p.shape));
     for p in order {
+        if captions.is_some_and(|want| want != matches!(p.shape, Shape::Caption { .. })) {
+            continue;
+        }
         let a = opacity(p, now_ms);
         if a <= 0.0 {
             continue;
