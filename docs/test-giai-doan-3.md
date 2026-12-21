@@ -57,11 +57,11 @@ target\release\yui.exe run examples\ve-thu.yui --target thu
 - Bấm **Esc**: hình mờ dần rồi tắt. Không bấm gì thì tự tắt sau 30 giây.
 - Chụp màn hình bằng Win+Shift+S lúc hình đang hiện: hình của Yui **không có** trong ảnh chụp (Yui ẩn khỏi ảnh chụp, đúng thiết kế).
 
-Thử lẻ từng lệnh:
+Thử lẻ từng lệnh (trong PowerShell, chữ bên trong lệnh để trong ngoặc đơn '...'):
 
 ```powershell
-target\release\yui.exe do "box 100 100 300 80 \"thử khung\"" --target thu
-target\release\yui.exe do "arrow 900 100 640 360 \"đây nè\" red" --target thu
+target\release\yui.exe do "box 100 100 300 80 'thử khung'" --target thu
+target\release\yui.exe do "arrow 900 100 640 360 'đây nè' red" --target thu
 ```
 
 ## 4. Chỉ đường (Guide mode) bằng lời

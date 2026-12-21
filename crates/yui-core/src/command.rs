@@ -524,6 +524,26 @@ fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
                 return Err("thiếu khoảng trắng sau chuỗi".into());
             }
             out.push(Tok::Str(s));
+        } else if c == '\'' {
+            // 'text': no escapes. Handy from PowerShell, where a double
+            // quote inside a command-line argument is hard to pass.
+            chars.next();
+            let mut s = String::new();
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '\'' {
+                    closed = true;
+                    break;
+                }
+                s.push(c);
+            }
+            if !closed {
+                return Err("chuỗi chưa đóng ngoặc đơn".into());
+            }
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                return Err("thiếu khoảng trắng sau chuỗi".into());
+            }
+            out.push(Tok::Str(s));
         } else {
             let mut w = String::new();
             while let Some(&c) = chars.peek() {
@@ -740,6 +760,8 @@ mod tests {
             }
         );
         assert!(!ok("say \"x\"").has_effect() && ok("open \"x\"").has_effect());
+        assert_eq!(ok("type 'chào bạn'"), ok("type \"chào bạn\""));
+        assert!(bad("type 'chào").contains("ngoặc đơn"));
     }
 
     #[test]
