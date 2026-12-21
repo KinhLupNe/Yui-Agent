@@ -71,6 +71,10 @@ COMMANDS for draw
 Same picture pixels as act: anything you can see can be shown (a control, a taskbar icon, the desktop, another window).
 circle X Y [R] | box X1 Y1 X2 Y2 "label" | arrow X1 Y1 X2 Y2 "label" | step K X Y "label" | label X Y "text" | card X Y "text" | point X Y "label" | erase @id | clear
 HOW TO DRAW (like a person guiding with a pen)
+- A drawing request never clicks, opens or moves anything (0 clicks).
+- Split the request: what to draw (khoanh), what thing (logo Claude), where (taskbar). Look only in that place: a logo on a web page, a window title or a preview is not the taskbar icon. Tell a logo by its shape against its neighbours, not by colour alone.
+- Unsure or blurry: inspect. Still two good candidates: ask the user which one. Not there: say you do not see it there.
+- To circle a thing with box x,y,w,h: centre (x+w/2, y+h/2), R = half its diagonal + 2 px; the ring must not take in the icon next to it.
 - One button or field: circle it (R about half its size) or box its edges, with at most a 2-4 word label. Several steps: step 1, step 2... on each control, short labels. A longer explanation: one card placed in empty space, not on the thing it explains.
 - Keep drawings off the Yui bar (its area is in the SCREEN note) and off the text the user must read.
 - When a step is done, erase its drawings (erase @id) or clear; "Drawn now" in the SCREEN note lists what is on screen.
@@ -99,8 +103,8 @@ pub fn tools() -> Value {
           json!({ "lines": s("command lines, one per line") }), &["lines"]),
         f("find", "Find one control on screen; returns an id like t1 to use as @\"t1\".",
           json!({ "target": s("what to find, e.g. 'nút Gửi' or 'ô tìm kiếm của YouTube'") }), &["target"]),
-        f("inspect", "See a region of the screen sharp, at full resolution (for small or crowded targets). x, y, w, h in picture pixels of the newest frame. The crop comes back as the next image.",
-          json!({ "x": { "type": "NUMBER" }, "y": { "type": "NUMBER" }, "w": { "type": "NUMBER" }, "h": { "type": "NUMBER" } }), &["x", "y", "w", "h"]),
+        f("inspect", "See the screen sharp, at full resolution (for small or crowded targets). With no arguments: the whole screen. With x, y, w, h (picture pixels of the newest frame): only that region, enlarged. The image comes back next, with how to turn its points into picture pixels.",
+          json!({ "x": { "type": "NUMBER" }, "y": { "type": "NUMBER" }, "w": { "type": "NUMBER" }, "h": { "type": "NUMBER" } }), &[]),
         f("check", "Ask a yes/no question about the screen as it is now (after the last action).",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
         f("draw", "Show things on screen without acting: point, box, circle, step, label, card, erase, clear.",

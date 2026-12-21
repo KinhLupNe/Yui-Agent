@@ -374,14 +374,28 @@ impl Hands {
             }
             return Ok(format!("{} {tail}", out.join(" ")).trim().to_string());
         }
-        // Draw lines: numbers by position for each verb.
-        let toks2: Vec<String> = toks
-            .iter()
-            .flat_map(|t| match pair(t) {
-                Some((x, y)) => vec![x.to_string(), y.to_string()],
-                None => vec![t.clone()],
-            })
-            .collect();
+        // Draw lines: numbers by position for each verb. "CX,CY,R" and
+        // "X,Y" split into numbers; Skydive's "width N" / "id NAME" are
+        // dropped (Yui gives ids itself).
+        let mut toks2: Vec<String> = Vec::new();
+        let mut skip = 0;
+        for (i, t) in toks.iter().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let low = t.to_lowercase();
+            if i > 0 && matches!(low.as_str(), "width" | "id" | "fill" | "stroke") {
+                skip = 1;
+                continue;
+            }
+            let parts: Vec<&str> = t.split(',').collect();
+            if parts.len() > 1 && !t.starts_with(['+', '-']) && parts.iter().all(|p| num(p).is_some()) {
+                toks2.extend(parts.iter().map(|p| p.to_string()));
+            } else {
+                toks2.push(t.clone());
+            }
+        }
         toks = toks2;
         if toks.iter().any(|t| t.starts_with('@')) {
             return Ok(line.to_string());
@@ -490,9 +504,17 @@ impl Hands {
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
         let pic = Picture::of(s);
         let k = s.frames().and_then(|f| f.latest()).ok_or("chưa có khung hình")?;
+        // No region (Skydive's "inspect takes no arguments"): the whole
+        // screen at full resolution.
+        let (x, y, w, h) = if w <= 0.0 || h <= 0.0 {
+            (0.0, 0.0, pic.pw, pic.ph)
+        } else {
+            (x, y, w, h)
+        };
         let (x0, y0) = pic.to_image(x.max(0.0), y.max(0.0))?;
         let (x1, y1) = pic.to_image((x + w).min(pic.pw - 1.0), (y + h).min(pic.ph - 1.0))?;
         let (cw, ch) = ((x1 - x0).max(8) as usize, (y1 - y0).max(8) as usize);
+        let (x0, y0) = (x0.min(k.frame.width as u32 - 8), y0.min(k.frame.height as u32 - 8));
         let f = &k.frame;
         let (cw, ch) = (cw.min(f.width - x0 as usize), ch.min(f.height - y0 as usize));
         // Up to 4x larger, at most 768 px on the long side.
@@ -1609,8 +1631,8 @@ pub fn main(args: &Args) -> ExitCode {
                         id: call.id.clone(),
                         x: n("x"),
                         y: n("y"),
-                        w: n("w").max(8.0),
-                        h: n("h").max(8.0),
+                        w: n("w"),
+                        h: n("h"),
                     }
                 }
                 _ => Job::Check {
