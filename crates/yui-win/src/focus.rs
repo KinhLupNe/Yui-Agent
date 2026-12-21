@@ -166,6 +166,11 @@ pub fn class_of(w: Win) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// A terminal window (where `yui` itself usually runs), or Yui's own.
+pub fn is_terminal(w: Win) -> bool {
+    pid_of(w) == std::process::id() || TERMINAL_CLASSES.contains(&class_of(w).as_str())
+}
+
 struct Search {
     query: String,
     found: Vec<(Win, String, String)>,

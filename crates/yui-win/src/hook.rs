@@ -9,7 +9,7 @@
 //! says so. If the hook thread dies, Esc can no longer be seen, so Yui stops.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,9 @@ use crate::input::YUI_TAG;
 use crate::state::{self, Control};
 
 const VK_ESCAPE: u32 = 0x1B;
+const VK_TAB: u32 = 0x09;
+/// The Tab that approved is swallowed, and so is its key-up.
+static SWALLOW_TAB_UP: AtomicBool = AtomicBool::new(false);
 /// Esc twice within this many milliseconds stops.
 pub const ESC_TWICE_MS: u64 = 1000;
 /// A user move smaller than this (physical pixels) is jitter, not a takeover.
@@ -41,6 +44,11 @@ fn now_ms() -> u64 {
 }
 
 fn user_touched() {
+    // While the approval pill waits, any input of the user is a "no".
+    if state::confirm() == state::Confirm::Waiting {
+        state::answer_confirm(false);
+        return;
+    }
     if state::control() == Control::Driving {
         state::pause();
     }
@@ -65,8 +73,22 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let msg = wparam.0 as u32;
-        if k.dwExtraInfo != YUI_TAG && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-            if k.vkCode == VK_ESCAPE {
+        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        if k.dwExtraInfo != YUI_TAG && k.vkCode == VK_TAB {
+            // Tab is taken only while the approval pill waits (design 7.5).
+            if down && state::confirm() == state::Confirm::Waiting {
+                state::answer_confirm(true);
+                SWALLOW_TAB_UP.store(true, Ordering::SeqCst);
+                return LRESULT(1);
+            }
+            if !down && SWALLOW_TAB_UP.swap(false, Ordering::SeqCst) {
+                return LRESULT(1);
+            }
+        }
+        if k.dwExtraInfo != YUI_TAG && down {
+            if k.vkCode == VK_ESCAPE && state::confirm() == state::Confirm::Waiting {
+                state::answer_confirm(false);
+            } else if k.vkCode == VK_ESCAPE {
                 escape();
             } else {
                 user_touched();

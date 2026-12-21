@@ -10,10 +10,14 @@
 
 use std::process::ExitCode;
 
+#[cfg(windows)]
+mod ask;
+
 const HELP: &str = "\
 yui: bàn tay của Yui (giai đoạn 1)
 
 Cách dùng:
+  yui ask \"<yêu cầu>\"  nói yêu cầu bằng lời, ví dụ: yui ask \"mở Notepad rồi gõ lời chào\"
   yui run <file>       chạy file lệnh, mỗi dòng một lệnh
   yui do \"<lệnh>\"      chạy một dòng lệnh, ví dụ: yui do \"click #3\"
   yui table            in bảng #N của cửa sổ đích
@@ -29,12 +33,14 @@ Tùy chọn:
   --log <file>         file log JSONL (mặc định yui-log.jsonl)
   --no-log             không ghi log
   --json               (yui table) in JSON
+  --max-turns <n>      (yui ask) số lượt hỏi model tối đa (mặc định 8)
 
 Lệnh trong file:
   click [#N | X,Y | +dx,-dy] [right|middle] [double]
   move #N | X,Y | +dx,-dy        down [right]   up [right]
   drag <đích> <đích>             scroll [<đích>] -3
   type [#N] \"một dòng chữ\"       press Ctrl+L          wait 500
+  open \"Chrome\"   say \"...\"   confirm \"...\"   done \"...\"
   Dòng trống và dòng bắt đầu bằng // được bỏ qua.
 
 Trong lúc Yui chạy: chạm chuột hoặc phím là tạm dừng, Esc 2 lần là dừng hẳn.
@@ -52,6 +58,7 @@ struct Args {
     log: Option<String>,
     no_log: bool,
     json: bool,
+    max_turns: Option<usize>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -72,6 +79,10 @@ fn parse_args() -> Result<Args, String> {
             "--no-verify" => a.no_verify = true,
             "--no-log" => a.no_log = true,
             "--json" => a.json = true,
+            "--max-turns" => {
+                let v = val("--max-turns")?;
+                a.max_turns = Some(v.parse().map_err(|_| format!("--max-turns: \"{v}\" không phải số"))?);
+            }
             "-h" | "--help" | "help" => {
                 a.cmd = "help".into();
                 return Ok(a);
@@ -133,7 +144,7 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
-        "run" | "do" | "table" | "pos" => platform::main(&args),
+        "run" | "do" | "table" | "pos" | "ask" => platform::main(&args),
         other => {
             eprintln!("không biết lệnh \"{other}\"\n\n{HELP}");
             ExitCode::from(3)
@@ -153,7 +164,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(crate) mod platform {
     use super::{Args, read_script};
     use std::io::{BufRead, Write};
     use std::process::ExitCode;
@@ -168,12 +179,12 @@ mod platform {
     use yui_win::state::{self, Control};
     use yui_win::{desktop, input};
 
-    fn fail(msg: impl std::fmt::Display, code: u8) -> ExitCode {
+    pub(crate) fn fail(msg: impl std::fmt::Display, code: u8) -> ExitCode {
         eprintln!("{msg}");
         ExitCode::from(code)
     }
 
-    fn pick_target(args: &Args) -> Result<Win, String> {
+    pub(crate) fn pick_target(args: &Args) -> Result<Win, String> {
         if let Some(q) = &args.target {
             let w = focus::find(q)?;
             if let Some(d) = args.delay {
@@ -193,7 +204,7 @@ mod platform {
         Ok(w)
     }
 
-    fn options(args: &Args) -> Result<Options, String> {
+    pub(crate) fn options(args: &Args) -> Result<Options, String> {
         let speed = match &args.speed {
             None => Speed::Balanced,
             Some(s) => {
@@ -207,7 +218,7 @@ mod platform {
         })
     }
 
-    fn log(args: &Args) -> Log {
+    pub(crate) fn log(args: &Args) -> Log {
         if args.no_log {
             return Log::off();
         }
@@ -234,6 +245,7 @@ mod platform {
         }
         match args.cmd.as_str() {
             "pos" => pos(),
+            "ask" => crate::ask::ask(args),
             "table" => table(args),
             "do" => {
                 let Some(src) = &args.arg else {
@@ -329,7 +341,7 @@ mod platform {
         ExitCode::SUCCESS
     }
 
-    fn print_report(line: &Line, r: &Report) {
+    pub(crate) fn print_report(line: &Line, r: &Report) {
         let mut s = format!("✓ dòng {}: {}", line.number, line.source);
         if let Some(v) = r.verdict {
             s.push_str(&format!("  [{}]", v.text()));
@@ -342,7 +354,7 @@ mod platform {
 
     /// Wait for the user's word while paused: Enter goes on, q quits. Esc
     /// twice meanwhile also quits.
-    fn ask_resume(rx: &mpsc::Receiver<String>) -> bool {
+    pub(crate) fn ask_resume(rx: &mpsc::Receiver<String>) -> bool {
         print!("Enter để tiếp tục, q rồi Enter để thoát: ");
         let _ = std::io::stdout().flush();
         loop {
@@ -358,6 +370,20 @@ mod platform {
         }
     }
 
+    /// The console's lines, read on a thread (so Esc twice can still stop
+    /// while Yui waits for an answer).
+    pub(crate) fn stdin_lines() -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for l in std::io::stdin().lock().lines() {
+                if tx.send(l.unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
     fn run(args: &Args, lines: Vec<Line>) -> ExitCode {
         let mut s = match session(args) {
             Ok(s) => s,
@@ -367,17 +393,15 @@ mod platform {
             "Chạy {} lệnh. Chạm chuột/phím để tạm dừng, Esc 2 lần để dừng hẳn.",
             lines.len()
         );
-        let (tx, rx) = mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            for l in std::io::stdin().lock().lines() {
-                if tx.send(l.unwrap_or_default()).is_err() {
-                    break;
-                }
-            }
-        });
+        let rx = stdin_lines();
+        run_lines(&mut s, &lines, &rx)
+    }
+
+    /// Run lines on a session, asking the user after a pause.
+    pub(crate) fn run_lines(s: &mut Session, lines: &[Line], rx: &mpsc::Receiver<String>) -> ExitCode {
         let mut from = 0;
         loop {
-            match s.run(&lines, from, &mut print_report) {
+            match s.run(lines, from, &mut print_report) {
                 Outcome::Done => {
                     println!("Xong.");
                     return ExitCode::SUCCESS;
@@ -405,7 +429,7 @@ mod platform {
                     if !redo {
                         println!("  Dòng này đã làm được một phần, khi tiếp tục sẽ chạy từ dòng sau.");
                     }
-                    if !ask_resume(&rx) {
+                    if !ask_resume(rx) {
                         return fail("■ Đã thoát.", 2);
                     }
                     println!("Tiếp tục sau 2 giây, đừng chạm chuột...");

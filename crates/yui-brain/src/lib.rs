@@ -1,0 +1,5 @@
+//! Yui's brain (phase 2): what the planner and the decider are told, and
+//! the Gemini adapter. Turning answers into actions is `yui-cli`'s `ask`.
+
+pub mod gemini;
+pub mod prompt;

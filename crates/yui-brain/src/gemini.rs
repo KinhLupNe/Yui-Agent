@@ -1,0 +1,343 @@
+//! The Gemini adapter (design 9.1): `streamGenerateContent?alt=sse` for the
+//! planner, so each command line is read the moment it arrives, and a plain
+//! JSON call for the decider. One HTTP agent is kept for the whole session
+//! and warmed at start, so the TLS connection is already open (design 3.2).
+//!
+//! The API key comes from the GEMINI_API_KEY environment variable (on
+//! Windows also read from the user's registry environment, so a terminal
+//! opened before the key was set still finds it). It is never logged.
+
+use std::io::{BufRead, BufReader, Read};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+pub const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+/// Planner model (override with YUI_PLANNER_MODEL).
+pub const PLANNER_MODEL: &str = "gemini-3.8-flash";
+/// Decider model: small and fast (override with YUI_DECIDER_MODEL).
+pub const DECIDER_MODEL: &str = "gemini-3.5-flash-lite";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub system: String,
+    /// The user's turn (one turn: the observation carries the history).
+    pub user: String,
+    /// thinkingLevel ("minimal", "low", ...), None to leave the default.
+    pub thinking: Option<String>,
+    /// Ask for a JSON response.
+    pub json: bool,
+    pub max_tokens: u32,
+}
+
+/// The REST body.
+pub fn body(r: &Request) -> Value {
+    let mut config = json!({ "maxOutputTokens": r.max_tokens, "temperature": 0.2 });
+    if let Some(t) = &r.thinking {
+        config["thinkingConfig"] = json!({ "thinkingLevel": t });
+    }
+    if r.json {
+        config["responseMimeType"] = json!("application/json");
+    }
+    json!({
+        "system_instruction": { "parts": [{ "text": r.system }] },
+        "contents": [{ "role": "user", "parts": [{ "text": r.user }] }],
+        "generationConfig": config,
+    })
+}
+
+/// The answer text in one response chunk (thought parts left out).
+pub fn chunk_text(v: &Value) -> String {
+    let mut out = String::new();
+    if let Some(parts) = v.pointer("/candidates/0/content/parts").and_then(|p| p.as_array()) {
+        for p in parts {
+            if p.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                continue;
+            }
+            if let Some(t) = p.get("text").and_then(|t| t.as_str()) {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+/// Why the model stopped, if this chunk says.
+pub fn finish_reason(v: &Value) -> Option<String> {
+    v.pointer("/candidates/0/finishReason")
+        .and_then(|f| f.as_str())
+        .map(String::from)
+}
+
+/// The error message of a non-200 answer.
+pub fn error_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(String::from))
+        .unwrap_or_else(|| body.chars().take(300).collect())
+}
+
+/// Server-sent events: `data: ...` lines, an empty line ends an event.
+#[derive(Debug, Default)]
+pub struct Sse {
+    data: String,
+}
+
+impl Sse {
+    /// Feed one line (without its newline). Returns an event's data when the
+    /// line ends one.
+    pub fn line(&mut self, line: &str) -> Option<String> {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            if self.data.is_empty() {
+                return None;
+            }
+            return Some(std::mem::take(&mut self.data));
+        }
+        if let Some(d) = line.strip_prefix("data:") {
+            if !self.data.is_empty() {
+                self.data.push('\n');
+            }
+            self.data.push_str(d.strip_prefix(' ').unwrap_or(d));
+        }
+        None
+    }
+
+    pub fn end(&mut self) -> Option<String> {
+        (!self.data.is_empty()).then(|| std::mem::take(&mut self.data))
+    }
+}
+
+/// Timing of one call.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timing {
+    /// Until the first answer text.
+    pub first_text_ms: Option<f64>,
+    pub total_ms: f64,
+}
+
+pub struct Gemini {
+    agent: ureq::Agent,
+    key: String,
+}
+
+fn key_from_env() -> Option<String> {
+    if let Ok(k) = std::env::var("GEMINI_API_KEY")
+        && !k.trim().is_empty()
+    {
+        return Some(k.trim().to_string());
+    }
+    #[cfg(windows)]
+    {
+        // Set with [Environment]::SetEnvironmentVariable(..., "User") after
+        // this terminal opened: read it from the registry.
+        let out = std::process::Command::new("reg")
+            .args(["query", "HKCU\\Environment", "/v", "GEMINI_API_KEY"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("GEMINI_API_KEY") {
+                let _ty = parts.next();
+                if let Some(v) = parts.next() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+impl Gemini {
+    pub fn from_env() -> Result<Gemini, String> {
+        let key = key_from_env().ok_or("chưa có khóa: đặt biến môi trường GEMINI_API_KEY")?;
+        let builder = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(120)));
+        #[cfg(windows)]
+        let builder = builder.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        );
+        Ok(Gemini {
+            agent: builder.build().into(),
+            key,
+        })
+    }
+
+    /// Open the connection early (design 3.2). Errors are ignored.
+    pub fn warm(&self) {
+        let _ = self
+            .agent
+            .get(&format!("{BASE}/models?pageSize=1"))
+            .header("x-goog-api-key", &self.key)
+            .call()
+            .map(|mut r| {
+                let _ = r.body_mut().read_to_string();
+            });
+    }
+
+    fn post(&self, url: &str, r: &Request) -> Result<ureq::http::Response<ureq::Body>, String> {
+        self.agent
+            .post(url)
+            .header("x-goog-api-key", &self.key)
+            .header("content-type", "application/json")
+            .send(body(r).to_string())
+            .map_err(|e| format!("Gemini: không gọi được: {e}"))
+    }
+
+    fn check(resp: &mut ureq::http::Response<ureq::Body>) -> Result<(), String> {
+        let status = resp.status().as_u16();
+        if status == 200 {
+            return Ok(());
+        }
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        Err(format!("Gemini HTTP {status}: {}", error_message(&text)))
+    }
+
+    /// Stream the answer; `on_text` gets each piece and returns false to
+    /// stop reading (e.g. the user pressed Esc).
+    pub fn stream(&self, model: &str, r: &Request, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Timing, String> {
+        let t0 = Instant::now();
+        let url = format!("{BASE}/models/{model}:streamGenerateContent?alt=sse");
+        let mut resp = self.post(&url, r)?;
+        if let Err(e) = Self::check(&mut resp) {
+            // Some models refuse a thinking level: try once without it.
+            if r.thinking.is_some() && e.to_lowercase().contains("think") {
+                let plain = Request {
+                    thinking: None,
+                    ..r.clone()
+                };
+                return self.stream(model, &plain, on_text);
+            }
+            return Err(e);
+        }
+        let mut timing = Timing::default();
+        let reader = BufReader::new(resp.body_mut().as_reader());
+        let mut sse = Sse::default();
+        let mut handle = |data: String, timing: &mut Timing| -> Result<bool, String> {
+            let v: Value = serde_json::from_str(&data).map_err(|e| format!("Gemini: chunk lạ: {e}"))?;
+            if let Some(msg) = v.pointer("/error/message").and_then(|m| m.as_str()) {
+                return Err(format!("Gemini: {msg}"));
+            }
+            let text = chunk_text(&v);
+            if !text.is_empty() {
+                timing.first_text_ms.get_or_insert(t0.elapsed().as_secs_f64() * 1000.0);
+                if !on_text(&text) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        for line in reader.lines() {
+            let line = line.map_err(|e| format!("Gemini: mất kết nối giữa chừng: {e}"))?;
+            if let Some(data) = sse.line(&line)
+                && !handle(data, &mut timing)?
+            {
+                timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                return Ok(timing);
+            }
+        }
+        if let Some(data) = sse.end() {
+            handle(data, &mut timing)?;
+        }
+        timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(timing)
+    }
+
+    /// One whole answer (the decider's JSON).
+    pub fn generate(&self, model: &str, r: &Request) -> Result<(String, Timing), String> {
+        let t0 = Instant::now();
+        let url = format!("{BASE}/models/{model}:generateContent");
+        let mut resp = self.post(&url, r)?;
+        if let Err(e) = Self::check(&mut resp) {
+            if r.thinking.is_some() && e.to_lowercase().contains("think") {
+                let plain = Request {
+                    thinking: None,
+                    ..r.clone()
+                };
+                return self.generate(model, &plain);
+            }
+            return Err(e);
+        }
+        let mut text = String::new();
+        resp.body_mut()
+            .as_reader()
+            .read_to_string(&mut text)
+            .map_err(|e| format!("Gemini: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("Gemini: trả lời lạ: {e}"))?;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        Ok((
+            chunk_text(&v),
+            Timing {
+                first_text_ms: Some(ms),
+                total_ms: ms,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_shape() {
+        let r = Request {
+            system: "sys".into(),
+            user: "hi".into(),
+            thinking: Some("low".into()),
+            json: true,
+            max_tokens: 512,
+        };
+        let b = body(&r);
+        assert_eq!(b["system_instruction"]["parts"][0]["text"], "sys");
+        assert_eq!(b["contents"][0]["role"], "user");
+        assert_eq!(b["contents"][0]["parts"][0]["text"], "hi");
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert_eq!(b["generationConfig"]["responseMimeType"], "application/json");
+        assert_eq!(b["generationConfig"]["maxOutputTokens"], 512);
+        let plain = body(&Request {
+            thinking: None,
+            json: false,
+            ..r
+        });
+        assert!(plain["generationConfig"].get("thinkingConfig").is_none());
+        assert!(plain["generationConfig"].get("responseMimeType").is_none());
+    }
+
+    #[test]
+    fn sse_events_and_text() {
+        let mut s = Sse::default();
+        let stream = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"click #1\\n\"}]}}]}\r\n\r\n\
+                      data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hidden\",\"thought\":true},{\"text\":\"press Enter\"}]},\"finishReason\":\"STOP\"}]}\n";
+        let mut events = Vec::new();
+        for line in stream.lines() {
+            if let Some(d) = s.line(line) {
+                events.push(d);
+            }
+        }
+        if let Some(d) = s.end() {
+            events.push(d);
+        }
+        assert_eq!(events.len(), 2);
+        let v0: Value = serde_json::from_str(&events[0]).unwrap();
+        let v1: Value = serde_json::from_str(&events[1]).unwrap();
+        assert_eq!(chunk_text(&v0), "click #1\n");
+        assert_eq!(chunk_text(&v1), "press Enter", "thoughts are left out");
+        assert_eq!(finish_reason(&v1).as_deref(), Some("STOP"));
+        assert_eq!(finish_reason(&v0), None);
+    }
+
+    #[test]
+    fn errors_read_well() {
+        assert_eq!(
+            error_message("{\"error\":{\"code\":400,\"message\":\"API key not valid\"}}"),
+            "API key not valid"
+        );
+        assert_eq!(error_message("plain"), "plain");
+    }
+}

@@ -19,10 +19,12 @@ use crate::hook;
 use crate::input;
 use crate::mover::{self, FlyError};
 use crate::overlay;
-use crate::state::{self, Control, Halt};
+use crate::shell;
+use crate::state::{self, Control, Halt, PillKind};
 use crate::uia::{self, Uia};
 use yui_core::command::{Button, Command, Line, Target};
 use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE};
+use yui_core::gate::{self, Risk};
 use yui_core::log::{Event, Log, Space, Stage};
 use yui_core::motion::Speed;
 use yui_core::table::{self, Element};
@@ -154,6 +156,20 @@ pub struct Session {
     effect: bool,
     /// A Vietnamese IME (UniKey, EVKey...) runs: non-ASCII text is pasted.
     ime: bool,
+    /// Approval to ask before the next action with an effect.
+    pending_confirm: Option<String>,
+}
+
+/// How one line ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Ok(Report),
+    /// The user took over. `redo`: the line changed nothing yet.
+    Paused {
+        redo: bool,
+    },
+    Stopped,
+    Failed(String),
 }
 
 impl Session {
@@ -193,7 +209,24 @@ impl Session {
             cmd_text: String::new(),
             effect: false,
             ime: focus::vietnamese_ime_running(),
+            pending_confirm: None,
         })
+    }
+
+    /// Log a model call or another note for the run.
+    pub fn log_note(&mut self, stage: Stage, detail: String) {
+        self.line_no = 0;
+        self.cmd_text = String::new();
+        self.emit(stage, None, None, Some(detail));
+    }
+
+    /// The pointer in image pixels of the frame, if it is on that monitor.
+    pub fn pointer_in_frame(&self) -> Option<(u32, u32)> {
+        let (x, y) = desktop::cursor();
+        self.frame
+            .region
+            .contains(x as f64, y as f64)
+            .then(|| self.frame.to_image(x as f64, y as f64))
     }
 
     /// The table as the model reads it.
@@ -215,63 +248,224 @@ impl Session {
         self.log.emit(&e);
     }
 
+    /// Take the controls: bring the target to the front, show the layer.
+    pub fn begin(&mut self) -> Result<(), String> {
+        if state::control() == Control::Stopped {
+            return Err("đã dừng hẳn".into());
+        }
+        focus::focus(self.target)?;
+        state::set_control(Control::Driving);
+        overlay::show(true);
+        Ok(())
+    }
+
+    /// Give the controls back. A pause or stop stays set for the caller.
+    pub fn end(&mut self) {
+        overlay::show(false);
+        state::set_pill(None, PillKind::Info);
+        if state::control() == Control::Driving {
+            state::set_control(Control::Idle);
+        }
+    }
+
+    /// Work on another window from now on (after `open`, or a new turn):
+    /// new frame, new table.
+    pub fn retarget(&mut self, target: Win) -> Result<(), String> {
+        focus::check_access(target)?;
+        self.desk = desktop::desktop();
+        let (cx, cy) = focus::window_rect(target).center();
+        let monitor = self.desk.nearest(cx, cy).ok_or("không tìm thấy màn hình nào")?.rect;
+        self.frame = if self.opts.native_frame {
+            Frame::native(monitor)
+        } else {
+            Frame::scaled(monitor, IMAGE_LONG_SIDE)
+        };
+        self.target = target;
+        self.table = self.uia.table(target, &self.desk)?;
+        Ok(())
+    }
+
+    /// Read the target's table again.
+    pub fn refresh(&mut self) -> Result<(), String> {
+        self.retarget(self.target)
+    }
+
+    /// Ask for approval before the next action with an effect (the decider
+    /// found the whole request risky).
+    pub fn confirm_next(&mut self, what: String) {
+        self.pending_confirm = Some(what);
+    }
+
+    /// Run one line, with the safety gate.
+    pub fn step(&mut self, line: &Line) -> Step {
+        self.line_no = line.number;
+        self.cmd_text = line.source.clone();
+        self.effect = false;
+        self.emit(Stage::Received, None, None, None);
+        let r = self.gate(&line.command).and_then(|_| self.line(&line.command));
+        match r {
+            Ok(r) => Step::Ok(r),
+            Err(Fail::Halt(Halt::Paused)) => {
+                let released = input::cleanup(true);
+                self.emit(
+                    Stage::Interrupted,
+                    None,
+                    None,
+                    Some(format!("tạm dừng; nhả: {released:?}")),
+                );
+                Step::Paused { redo: !self.effect }
+            }
+            Err(Fail::Halt(Halt::Stopped)) => {
+                let released = input::cleanup(true);
+                self.emit(
+                    Stage::Interrupted,
+                    None,
+                    None,
+                    Some(format!("dừng hẳn; nhả: {released:?}")),
+                );
+                Step::Stopped
+            }
+            Err(Fail::Error(e)) => {
+                let released = input::cleanup(false);
+                self.emit(Stage::Error, None, None, Some(format!("{e}; nhả: {released:?}")));
+                Step::Failed(e)
+            }
+        }
+    }
+
     /// Run `lines` from index `from`. `report` hears about each finished line.
     pub fn run(&mut self, lines: &[Line], from: usize, report: &mut dyn FnMut(&Line, &Report)) -> Outcome {
         if state::control() == Control::Stopped {
             return Outcome::Stopped { index: from };
         }
-        if let Err(e) = focus::focus(self.target) {
+        if let Err(e) = self.begin() {
             return Outcome::Failed { index: from, error: e };
         }
-        state::set_control(Control::Driving);
-        overlay::show(true);
         let mut outcome = Outcome::Done;
         for (i, line) in lines.iter().enumerate().skip(from) {
-            self.line_no = line.number;
-            self.cmd_text = line.source.clone();
-            self.effect = false;
-            self.emit(Stage::Received, None, None, None);
-            match self.line(&line.command) {
-                Ok(r) => report(line, &r),
-                Err(Fail::Halt(Halt::Paused)) => {
-                    let released = input::cleanup(true);
-                    self.emit(
-                        Stage::Interrupted,
-                        None,
-                        None,
-                        Some(format!("tạm dừng; nhả: {released:?}")),
-                    );
-                    outcome = Outcome::Paused {
-                        index: i,
-                        redo: !self.effect,
-                    };
+            match self.step(line) {
+                Step::Ok(r) => report(line, &r),
+                Step::Paused { redo } => {
+                    outcome = Outcome::Paused { index: i, redo };
                     break;
                 }
-                Err(Fail::Halt(Halt::Stopped)) => {
-                    let released = input::cleanup(true);
-                    self.emit(
-                        Stage::Interrupted,
-                        None,
-                        None,
-                        Some(format!("dừng hẳn; nhả: {released:?}")),
-                    );
+                Step::Stopped => {
                     outcome = Outcome::Stopped { index: i };
                     break;
                 }
-                Err(Fail::Error(e)) => {
-                    let released = input::cleanup(false);
-                    self.emit(Stage::Error, None, None, Some(format!("{e}; nhả: {released:?}")));
-                    outcome = Outcome::Failed { index: i, error: e };
+                Step::Failed(error) => {
+                    outcome = Outcome::Failed { index: i, error };
                     break;
                 }
             }
         }
-        overlay::show(false);
-        // A pause or stop stays set for the caller to read; otherwise idle.
-        if state::control() == Control::Driving {
-            state::set_control(Control::Idle);
-        }
+        self.end();
         outcome
+    }
+
+    /// The safety gate (design 5.4) before a command: local rules, plus a
+    /// pending approval asked for by the decider.
+    fn gate(&mut self, cmd: &Command) -> Result<(), Fail> {
+        if !cmd.has_effect() {
+            return Ok(());
+        }
+        let element = match cmd {
+            Command::Click {
+                target: Some(Target::Element(n)),
+                ..
+            }
+            | Command::Move {
+                target: Target::Element(n),
+            }
+            | Command::Scroll {
+                target: Some(Target::Element(n)),
+                ..
+            }
+            | Command::Drag {
+                to: Target::Element(n), ..
+            }
+            | Command::Type { target: Some(n), .. } => self.element(*n).ok(),
+            _ => None,
+        };
+        let fg = focus::foreground();
+        let title = focus::title(fg);
+        let exe = focus::exe_name(focus::pid_of(fg)).unwrap_or_default();
+        let ctx = gate::Context {
+            window_title: &title,
+            exe: &exe,
+            element: element.as_ref(),
+        };
+        let mut risk = gate::assess(cmd, &ctx);
+        if let Some(what) = self.pending_confirm.take() {
+            risk = risk.max(Risk::Confirm(what));
+        }
+        match risk {
+            Risk::Allow => Ok(()),
+            Risk::Block(why) => {
+                self.emit(Stage::Error, None, None, Some(format!("bị chặn: {why}")));
+                state::set_pill(Some(format!("Đã chặn: {why}")), PillKind::Block);
+                std::thread::sleep(Duration::from_millis(2500));
+                state::set_pill(None, PillKind::Info);
+                Err(Fail::Error(format!("bị chặn: {why}")))
+            }
+            Risk::Confirm(what) => {
+                // The pointer waits on the target while the user decides.
+                let target = match cmd {
+                    Command::Click { target: Some(t), .. } | Command::Drag { from: t, .. } => Some(*t),
+                    Command::Type { target: Some(n), .. } => Some(Target::Element(*n)),
+                    _ => None,
+                };
+                if let Some(t) = target {
+                    self.fly_to(t, self.opts.speed)?;
+                }
+                self.approval(&what)
+            }
+        }
+    }
+
+    /// The approval pill: Tab approves; any other input, or time running
+    /// out, cancels. Never approves by itself.
+    fn approval(&mut self, what: &str) -> Result<(), Fail> {
+        state::set_confirm(state::Confirm::Waiting);
+        let t0 = Instant::now();
+        let total = Duration::from_secs(gate::CONFIRM_SECONDS);
+        let mut shown = u64::MAX;
+        let result = loop {
+            let left = total.saturating_sub(t0.elapsed()).as_secs() + 1;
+            if left != shown {
+                state::set_pill(
+                    Some(format!(
+                        "Yui sắp: {what} · Tab để đồng ý, chạm phím khác để hủy · {left}s"
+                    )),
+                    PillKind::Confirm,
+                );
+                shown = left;
+            }
+            match state::confirm() {
+                state::Confirm::Approved => break Ok(()),
+                state::Confirm::Rejected => break Err(Fail::Error(format!("bạn không duyệt: {what}"))),
+                _ => {}
+            }
+            if state::control() == Control::Stopped {
+                break Err(Fail::Halt(Halt::Stopped));
+            }
+            if t0.elapsed() >= total {
+                break Err(Fail::Error(format!("hết giờ chờ duyệt, đã hủy: {what}")));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        state::set_confirm(state::Confirm::None);
+        state::set_pill(None, PillKind::Info);
+        self.emit(
+            Stage::Acted,
+            None,
+            None,
+            Some(match &result {
+                Ok(()) => format!("được duyệt: {what}"),
+                Err(_) => format!("không duyệt: {what}"),
+            }),
+        );
+        result
     }
 
     /// Let a paused session drive again (the user said so).
@@ -373,7 +567,7 @@ impl Session {
         let mut expect = Expect::AnyChange;
         // The baseline is taken just before the first effect.
         let mut verifier: Option<Verifier> = None;
-        let verify = self.opts.verify && cmd.has_effect();
+        let verify = self.opts.verify && cmd.has_effect() && !matches!(cmd, Command::Open { .. });
         let mut baseline = |s: &mut Session, field: Option<&Element>, expect: Expect| {
             if verify {
                 let fp = s.uia.fingerprint(s.target, field);
@@ -509,6 +703,26 @@ impl Session {
             }
             Command::Wait { ms } => {
                 sleep_checked(*ms as u64)?;
+            }
+            Command::Open { what } => {
+                halt_check()?;
+                self.effect = true;
+                let (label, window) = shell::open(what)?;
+                match window {
+                    Some(w) => {
+                        // The new window is the target from now on.
+                        if self.retarget(w).is_ok() {
+                            note = Some(format!("{label}; cửa sổ mới \"{}\"", focus::title(w)));
+                        } else {
+                            note = Some(label);
+                        }
+                    }
+                    None => note = Some(format!("{label}; chưa thấy cửa sổ mới")),
+                }
+            }
+            Command::Say { .. } | Command::Done { .. } => {}
+            Command::Confirm { what } => {
+                self.approval(what)?;
             }
         }
         self.emit(Stage::Acted, None, None, note.clone());

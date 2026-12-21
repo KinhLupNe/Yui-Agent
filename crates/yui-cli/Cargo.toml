@@ -1,6 +1,6 @@
 [package]
 name = "yui-cli"
-description = "Command line for Yui phase 1: yui run, yui table, yui do"
+description = "Command line for Yui: yui run, yui table, yui do, yui ask"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,4 +14,5 @@ path = "src/main.rs"
 [dependencies]
 yui-core.workspace = true
 yui-win.workspace = true
+yui-brain.workspace = true
 serde_json.workspace = true

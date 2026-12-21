@@ -99,3 +99,68 @@ static POINTER: Mutex<Pointer> = Mutex::new(Pointer {
 pub fn pointer() -> MutexGuard<'static, Pointer> {
     POINTER.lock().unwrap_or_else(|p| p.into_inner())
 }
+
+/// The approval pill (design 5.4): Tab approves, any other input of the
+/// user rejects, and running out of time rejects. Never approved by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Confirm {
+    None = 0,
+    Waiting = 1,
+    Approved = 2,
+    Rejected = 3,
+}
+
+static CONFIRM: AtomicU8 = AtomicU8::new(Confirm::None as u8);
+
+pub fn confirm() -> Confirm {
+    match CONFIRM.load(Ordering::SeqCst) {
+        1 => Confirm::Waiting,
+        2 => Confirm::Approved,
+        3 => Confirm::Rejected,
+        _ => Confirm::None,
+    }
+}
+
+pub fn set_confirm(c: Confirm) {
+    CONFIRM.store(c as u8, Ordering::SeqCst);
+}
+
+/// Decide a waiting approval (only once).
+pub fn answer_confirm(approved: bool) {
+    let to = if approved { Confirm::Approved } else { Confirm::Rejected };
+    let _ = CONFIRM.compare_exchange(Confirm::Waiting as u8, to as u8, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillKind {
+    Info,
+    Confirm,
+    Block,
+}
+
+/// What the pill says; `version` changes with every update.
+#[derive(Debug, Clone)]
+pub struct Pill {
+    pub text: Option<String>,
+    pub kind: PillKind,
+    pub version: u64,
+}
+
+static PILL: Mutex<Pill> = Mutex::new(Pill {
+    text: None,
+    kind: PillKind::Info,
+    version: 0,
+});
+
+pub fn pill() -> Pill {
+    PILL.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Show `text` on the pill (None: the default "Yui is in control" text).
+pub fn set_pill(text: Option<String>, kind: PillKind) {
+    let mut p = PILL.lock().unwrap_or_else(|p| p.into_inner());
+    p.text = text;
+    p.kind = kind;
+    p.version += 1;
+}

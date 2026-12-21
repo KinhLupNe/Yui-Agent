@@ -30,6 +30,10 @@ impl Rgba {
 pub const ACCENT: Rgba = Rgba::rgb(139, 92, 246, 1.0);
 pub const WHITE: Rgba = Rgba::rgb(255, 255, 255, 1.0);
 pub const PILL_BG: Rgba = Rgba::rgb(24, 20, 38, 0.88);
+/// Approval pill dot.
+pub const AMBER: Rgba = Rgba::rgb(245, 158, 11, 1.0);
+/// Block pill dot.
+pub const RED: Rgba = Rgba::rgb(239, 68, 68, 1.0);
 
 pub struct Canvas {
     pub w: usize,
@@ -197,12 +201,13 @@ pub fn draw_cursor(look: &CursorLook) -> Canvas {
     c
 }
 
-/// The pill's background; text goes on with [`Canvas::text_mask`].
-pub fn draw_pill(w: usize, h: usize) -> Canvas {
+/// The pill's background with a coloured dot; text goes on with
+/// [`Canvas::text_mask`].
+pub fn draw_pill(w: usize, h: usize, dot_color: Rgba) -> Canvas {
     let mut c = Canvas::new(w, h);
     c.round_rect(0.5, 0.5, w as f64 - 1.0, h as f64 - 1.0, h as f64 / 2.0 - 0.5, PILL_BG);
     let dot = h as f64 * 0.16;
-    c.disc(h as f64 * 0.5, h as f64 / 2.0, dot, ACCENT);
+    c.disc(h as f64 * 0.5, h as f64 / 2.0, dot, dot_color);
     c
 }
 
@@ -280,7 +285,7 @@ mod tests {
 
     #[test]
     fn pill_and_text() {
-        let mut p = draw_pill(300, 40);
+        let mut p = draw_pill(300, 40, ACCENT);
         assert!(p.alpha_at(150, 20) > 200);
         assert_eq!(p.alpha_at(0, 0), 0, "rounded corner");
         let mut mask = vec![0u8; 300 * 40];

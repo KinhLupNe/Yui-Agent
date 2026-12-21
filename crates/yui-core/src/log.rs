@@ -15,6 +15,8 @@ pub enum Stage {
     Verified,
     Error,
     Interrupted,
+    /// A model call (decider, planner) with its timing.
+    Model,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
