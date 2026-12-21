@@ -397,7 +397,11 @@ fn set_voice(app: &AppHandle, on: bool) -> bool {
 }
 
 fn voice_label(on: bool) -> &'static str {
-    if on { "Nghe giọng nói: đang bật (bấm để tắt)" } else { "Nghe giọng nói: đang tắt (bấm để bật)" }
+    if on {
+        "Nghe giọng nói: đang bật (bấm để tắt)"
+    } else {
+        "Nghe giọng nói: đang tắt (bấm để bật)"
+    }
 }
 
 /// Start `yui listen --bar` and turn what it says into events. Restarted
@@ -448,10 +452,14 @@ fn ear_line(app: &AppHandle, line: &str) {
             if v.len() < 5 {
                 return;
             }
-            app.emit_to("bar", "voice-level", LevelEvent {
-                b: [v[0], v[1], v[2], v[3]],
-                s: v[4] > 0.5,
-            })
+            app.emit_to(
+                "bar",
+                "voice-level",
+                LevelEvent {
+                    b: [v[0], v[1], v[2], v[3]],
+                    s: v[4] > 0.5,
+                },
+            )
         }
         "S" => app.emit_to("bar", "voice-start", ()),
         "I" => app.emit_to("bar", "voice-interim", rest),
