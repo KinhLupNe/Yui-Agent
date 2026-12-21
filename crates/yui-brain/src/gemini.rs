@@ -30,9 +30,10 @@ pub const STT_MODELS: [&str; 2] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-li
 /// The request that turns one utterance (WAV) into text.
 pub fn stt_body(wav: &[u8]) -> Value {
     json!({
-        "system_instruction": { "parts": [{ "text": "You transcribe a short voice command for a Windows assistant. The speaker usually speaks Vietnamese, sometimes with English app or site names. Write exactly what was said, word for word, in the language each word was spoken in: never translate (English stays English). Vietnamese with full diacritics, normal punctuation, app names spelled as the apps spell them. No quotes, no notes, nothing else. If there is no speech, write nothing." }] },
+        "system_instruction": { "parts": [{ "text": "Transcribe the audio verbatim: a short voice command to a Windows assistant. Output the words exactly as spoken, in the language they were spoken in. Never translate: English words stay English, Vietnamese words stay Vietnamese with full diacritics. Normal punctuation; app names spelled as the apps spell them. Output only the transcript, no quotes or notes. If there is no speech, output nothing." }] },
         "contents": [{ "role": "user", "parts": [
-            { "inline_data": { "mime_type": "audio/wav", "data": base64(wav) } }
+            { "inline_data": { "mime_type": "audio/wav", "data": base64(wav) } },
+            { "text": "Transcript (same language as spoken, not translated):" }
         ] }],
         "generationConfig": { "maxOutputTokens": 200, "temperature": 0.0, "thinkingConfig": { "thinkingLevel": "minimal" } }
     })

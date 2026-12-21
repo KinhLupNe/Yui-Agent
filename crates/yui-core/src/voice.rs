@@ -328,6 +328,32 @@ impl Transcript {
     }
 }
 
+/// `text` without a leading `said` (compared ignoring case, spaces and
+/// punctuation). A live session may repeat every earlier sentence in each
+/// new final text; what was already handed on is cut off.
+pub fn strip_said<'a>(said: &str, text: &'a str) -> &'a str {
+    let key = |c: char| c.is_alphanumeric();
+    let want: Vec<char> = said.chars().filter(|&c| key(c)).flat_map(char::to_lowercase).collect();
+    if want.is_empty() {
+        return text;
+    }
+    let mut i = 0;
+    for (pos, c) in text.char_indices() {
+        if i == want.len() {
+            return text[pos..].trim_start_matches(|c: char| !c.is_alphanumeric());
+        }
+        if !key(c) {
+            continue;
+        }
+        let mut lc = c.to_lowercase();
+        if lc.next() != Some(want[i]) {
+            return text;
+        }
+        i += 1;
+    }
+    if i == want.len() { "" } else { text }
+}
+
 /// Tidy a transcript into a request: trim, drop a trailing full stop,
 /// drop noise markers such as "[tiếng ồn]" or "(cười)".
 pub fn clean(text: &str) -> String {
@@ -536,6 +562,15 @@ mod tests {
         assert!(is_stop("Stop."));
         assert!(!is_stop("dừng nhạc trên YouTube"));
         assert!(!is_stop("mở Chrome"));
+    }
+
+    #[test]
+    fn strip_what_was_said() {
+        assert_eq!(strip_said("Mở Notepad.", "Mở Notepad. Gõ chào"), "Gõ chào");
+        assert_eq!(strip_said("mở notepad", "Mở Notepad, gõ chào"), "gõ chào");
+        assert_eq!(strip_said("", "abc"), "abc");
+        assert_eq!(strip_said("Mở Chrome", "Mở Notepad"), "Mở Notepad");
+        assert_eq!(strip_said("Mở Chrome", "Mở Chrome."), "");
     }
 
     #[test]

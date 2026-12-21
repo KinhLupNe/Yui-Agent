@@ -117,6 +117,8 @@ struct Utter {
     /// Not yet sent to the live session.
     unsent: Vec<i16>,
     ended_at: Option<Instant>,
+    /// activityStart sent for the part being spoken.
+    start_sent: bool,
     end_sent: bool,
     turn_done: bool,
     voiced_ms: u32,
@@ -132,6 +134,7 @@ impl Utter {
             unsent: pre.clone(),
             audio: pre,
             ended_at: None,
+            start_sent: false,
             end_sent: false,
             turn_done: false,
             voiced_ms: 0,
@@ -312,6 +315,10 @@ pub fn main(args: &Args) -> ExitCode {
     let mut last_level = Instant::now();
     let mut vout = Vec::new();
     let mut events = Vec::new();
+    // The session may repeat earlier sentences in each final text: what
+    // was handed on already (`said`) is cut off the front.
+    let mut said = String::new();
+    let mut last_final = String::new();
 
     loop {
         // Orders from the bar.
@@ -350,6 +357,8 @@ pub fn main(args: &Args) -> ExitCode {
                 match rx.try_recv() {
                     Ok(Ok(l)) => {
                         live = Some((l, Instant::now()));
+                        said.clear();
+                        last_final.clear();
                         connecting = None;
                         live_fails = 0;
                     }
@@ -404,6 +413,7 @@ pub fn main(args: &Args) -> ExitCode {
                                     u.audio.extend_from_slice(&pre);
                                     u.unsent.extend_from_slice(&pre);
                                     u.ended_at = None;
+                                    u.start_sent = false;
                                     u.end_sent = false;
                                     u.turn_done = false;
                                 }
@@ -442,7 +452,17 @@ pub fn main(args: &Args) -> ExitCode {
             && !u.live_broke
         {
             let mut broke = None;
-            while u.unsent.len() >= CHUNK || (u.ended_at.is_some() && !u.unsent.is_empty()) {
+            if !u.start_sent && !u.unsent.is_empty() {
+                match l.start_activity() {
+                    Ok(()) => u.start_sent = true,
+                    Err(e) => broke = Some(e),
+                }
+            }
+            while broke.is_none()
+                && u.start_sent
+                && (u.unsent.len() >= CHUNK || (u.ended_at.is_some() && !u.unsent.is_empty()))
+                || (u.ended_at.is_some() && !u.unsent.is_empty())
+            {
                 let n = u.unsent.len().min(CHUNK);
                 let part: Vec<i16> = u.unsent.drain(..n).collect();
                 if let Err(e) = l.send_audio(&part) {
@@ -450,7 +470,7 @@ pub fn main(args: &Args) -> ExitCode {
                     break;
                 }
             }
-            if broke.is_none() && u.ended_at.is_some() && !u.end_sent {
+            if broke.is_none() && u.start_sent && u.ended_at.is_some() && !u.end_sent {
                 match l.end_audio() {
                     Ok(()) => u.end_sent = true,
                     Err(e) => broke = Some(e),
@@ -469,12 +489,13 @@ pub fn main(args: &Args) -> ExitCode {
                 let Some(u) = &mut utter else { continue };
                 match e {
                     LiveEvent::Interim(t) => {
-                        u.transcript.interim(&t);
+                        u.transcript.interim(voice::strip_said(&said, &t));
                         u.last_text = Instant::now();
                         out.line('I', &u.transcript.text());
                     }
                     LiveEvent::Final(t) => {
-                        u.transcript.commit(&t);
+                        u.transcript.commit(voice::strip_said(&said, &t));
+                        last_final = t;
                         u.last_text = Instant::now();
                         out.line('I', &u.transcript.text());
                     }
@@ -512,6 +533,7 @@ pub fn main(args: &Args) -> ExitCode {
                 || waited > FINAL_WAIT_MS
         });
         if finished && let Some(u) = utter.take() {
+            said = last_final.clone();
             let heard = u.transcript.finish();
             if !heard.is_empty() {
                 out.line('F', &heard);

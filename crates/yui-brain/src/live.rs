@@ -2,9 +2,9 @@
 //! WebSocket. Audio goes up in 100 ms chunks of 16 kHz PCM while the user
 //! speaks; early guesses (`interimInputTranscription`) come back while
 //! they are still speaking, and the final text (`inputTranscription`)
-//! when they pause. `audioStreamEnd` is sent when Yui's own voice
-//! detector hears the end, so the final text comes without waiting for
-//! the server's.
+//! when they pause. Yui's own voice detector marks the start and end of
+//! each sentence (`activityStart` / `activityEnd`): the server's detector
+//! is off, as it starts late and drops the first words.
 //!
 //! If the live model cannot be used (no access on this key, network), the
 //! listener falls back to [`crate::gemini::Gemini::transcribe`]: the whole
@@ -84,6 +84,10 @@ pub fn setup(model: &str, langs: &[String]) -> Value {
         "setup": {
             "model": format!("models/{model}"),
             "generationConfig": { "responseModalities": ["TEXT"] },
+            // Yui's own voice detector says when speech starts, with the
+            // audio from just before it: the server's detector starts late
+            // and drops the first words.
+            "realtimeInputConfig": { "automaticActivityDetection": { "disabled": true } },
             "inputAudioTranscription": {
                 "languageCodes": langs,
                 "mode": "SMART",
@@ -106,9 +110,14 @@ pub fn audio(samples: &[i16]) -> String {
     .to_string()
 }
 
+/// The user started speaking (sent before the pre-roll).
+pub fn activity_start() -> String {
+    json!({ "realtimeInput": { "activityStart": {} } }).to_string()
+}
+
 /// The user stopped speaking.
 pub fn audio_end() -> String {
-    json!({ "realtimeInput": { "audioStreamEnd": true } }).to_string()
+    json!({ "realtimeInput": { "activityEnd": {} } }).to_string()
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -143,7 +152,9 @@ pub fn parse(msg: &str) -> Vec<LiveEvent> {
         if let Some(t) = pick("inputTranscription", "input_transcription") {
             out.push(LiveEvent::Final(t));
         }
-        if c.get("turnComplete").and_then(Value::as_bool) == Some(true) {
+        if c.get("turnComplete").and_then(Value::as_bool) == Some(true)
+            || c.get("generationComplete").and_then(Value::as_bool) == Some(true)
+        {
             out.push(LiveEvent::TurnDone);
         }
     }
@@ -225,6 +236,12 @@ mod socket {
                 .map_err(|e| format!("gửi âm thanh: {e}"))
         }
 
+        pub fn start_activity(&mut self) -> Result<(), String> {
+            self.ws
+                .send(Message::text(activity_start()))
+                .map_err(|e| format!("gửi âm thanh: {e}"))
+        }
+
         pub fn end_audio(&mut self) -> Result<(), String> {
             self.ws
                 .send(Message::text(audio_end()))
@@ -297,7 +314,9 @@ mod tests {
         assert_eq!(v["realtimeInput"]["audio"]["mimeType"], "audio/pcm;rate=16000");
         assert_eq!(v["realtimeInput"]["audio"]["data"], "AQD//w==");
         let e: Value = serde_json::from_str(&audio_end()).unwrap();
-        assert_eq!(e["realtimeInput"]["audioStreamEnd"], true);
+        assert!(e["realtimeInput"]["activityEnd"].is_object());
+        let s: Value = serde_json::from_str(&activity_start()).unwrap();
+        assert!(s["realtimeInput"]["activityStart"].is_object());
     }
 
     #[test]
