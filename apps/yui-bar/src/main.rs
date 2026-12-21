@@ -18,6 +18,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod board;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -93,7 +95,11 @@ fn yui_exe() -> PathBuf {
 
 /// Where Yui Live writes its flow log (one file per run).
 fn trace_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui").join("logs"))
+    Some(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Yui")
+            .join("logs"),
+    )
 }
 
 #[derive(serde::Serialize)]
@@ -106,7 +112,9 @@ struct TraceFile {
 #[tauri::command]
 fn trace_list() -> Vec<TraceFile> {
     let Some(dir) = trace_dir() else { return Vec::new() };
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut v: Vec<TraceFile> = rd
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -428,6 +436,17 @@ fn barge(app: AppHandle, bar: State<Bar>, text: String) -> Result<bool, String> 
 
 /// Live: the window Yui should work on (the one in front when the bar
 /// opened).
+/// One line to yui.exe (live mode only).
+pub(crate) fn tell_ears(app: &AppHandle, line: &str) {
+    let bar = app.state::<Bar>();
+    if bar.live.load(Ordering::SeqCst)
+        && let Some(stdin) = bar.ears.lock().unwrap().as_mut()
+    {
+        let _ = writeln!(stdin, "{}", line.replace(['\n', '\r'], " "));
+        let _ = stdin.flush();
+    }
+}
+
 fn tell_target(app: &AppHandle) {
     let bar = app.state::<Bar>();
     let target = *bar.target.lock().unwrap();
@@ -631,6 +650,10 @@ fn ear_line(app: &AppHandle, line: &str) {
             app.emit_to("bar", "live-working", on)
         }
         "E" => app.emit_to("bar", "voice-error", rest),
+        "B" => {
+            board::from_yui(app, &rest);
+            return;
+        }
         _ => return,
     };
 }
@@ -640,6 +663,7 @@ fn main() {
 
     tauri::Builder::default()
         .manage(Bar::default())
+        .manage(board::Boards::default())
         // A second start (the shortcut clicked again) opens this bar.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_bar(app)))
         .plugin(
@@ -660,7 +684,15 @@ fn main() {
             live_text,
             voice_mode,
             trace_list,
-            trace_read
+            trace_read,
+            board::board_info,
+            board::board_image,
+            board::board_view,
+            board::board_user,
+            board::board_save,
+            board::board_open,
+            board::board_new,
+            board::board_closed
         ])
         .setup(move |app| {
             let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
@@ -700,9 +732,10 @@ fn main() {
             };
             let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let voice = MenuItem::with_id(app, "voice", voice_label(voice_on), true, None::<&str>)?;
+            let boardi = MenuItem::with_id(app, "board", "Mở bảng vẽ", true, None::<&str>)?;
             let trace = MenuItem::with_id(app, "trace", "Xem nhật ký luồng", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &voice, &trace, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &voice, &boardi, &trace, &quit])?;
             app.manage(VoiceItem(voice.clone()));
             let mut tray = TrayIconBuilder::with_id("yui")
                 .tooltip(tip)
@@ -722,6 +755,7 @@ fn main() {
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => open_bar(app),
                     "trace" => open_trace(app),
+                    "board" => board::open_window(app),
                     "voice" => {
                         let on = !app.state::<Bar>().voice.load(Ordering::SeqCst);
                         set_voice(app, on);

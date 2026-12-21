@@ -1,0 +1,308 @@
+//! The drawing board window (design 7.3, phase 6). The board itself lives
+//! here, in the bar, so it works in every mode: the person draws on it with
+//! the mouse (board.js), and Yui draws on it through yui.exe, which prints
+//! `B ...` lines with places in physical screen pixels. The bar turns those
+//! into board units, draws, and tells yui.exe what is on the board.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use yui_core::art::Canvas;
+use yui_core::board::{self, Board, BoardSurface, Fit};
+use yui_core::command::{Command, parse_line};
+use yui_core::frame::{self, Rgb};
+
+#[derive(Default)]
+pub struct Boards {
+    pub board: Mutex<Board>,
+    /// Where the board's picture is on screen, in physical pixels
+    /// (x, y, w, h), as the window last told.
+    pub view: Mutex<Option<(f64, f64, f64, f64)>>,
+}
+
+/// `Documents\Yui\Boards`.
+fn dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")?;
+    let d = PathBuf::from(home).join("Documents").join("Yui").join("Boards");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+pub fn open_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("board") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = tauri::WebviewWindowBuilder::new(app, "board", tauri::WebviewUrl::App("board.html".into()))
+        .title("Yui: bảng vẽ")
+        .inner_size(1200.0, 820.0)
+        .min_inner_size(640.0, 460.0)
+        .build();
+}
+
+fn close_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("board") {
+        let _ = w.close();
+    }
+    *app.state::<Boards>().view.lock().unwrap() = None;
+}
+
+#[derive(Serialize, Clone)]
+pub struct Info {
+    name: Option<String>,
+    count: usize,
+    version: u64,
+    dirty: bool,
+    files: Vec<String>,
+    open: bool,
+}
+
+fn files() -> Vec<String> {
+    let Some(d) = dir() else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(d) else {
+        return Vec::new();
+    };
+    let mut v: Vec<String> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".yuiboard").map(String::from))
+        .collect();
+    v.sort();
+    v
+}
+
+fn info(app: &AppHandle) -> Info {
+    let b = app.state::<Boards>();
+    let b = b.board.lock().unwrap();
+    Info {
+        name: b.name.clone(),
+        count: b.len(),
+        version: b.version,
+        dirty: b.dirty,
+        files: files(),
+        open: app.get_webview_window("board").is_some(),
+    }
+}
+
+/// Tell the window to redraw and yui.exe what is on the board.
+fn changed(app: &AppHandle, note: &str) {
+    let i = info(app);
+    let _ = app.emit_to("board", "board-changed", i.clone());
+    let shapes = app.state::<Boards>().board.lock().unwrap().describe();
+    let state = serde_json::json!({
+        "open": i.open,
+        "name": i.name,
+        "shapes": shapes,
+        "files": i.files,
+        "note": note,
+    });
+    crate::tell_ears(app, &format!("boardstate {state}"));
+}
+
+fn save(app: &AppHandle, name: &str) -> Result<String, String> {
+    let file = board::file_name(name).ok_or("tên bảng không hợp lệ")?;
+    let d = dir().ok_or("không có thư mục Documents")?;
+    let b = app.state::<Boards>();
+    let mut b = b.board.lock().unwrap();
+    std::fs::write(d.join(&file), b.to_text()).map_err(|e| format!("không lưu được: {e}"))?;
+    b.name = Some(file.trim_end_matches(".yuiboard").to_string());
+    b.dirty = false;
+    Ok(format!("đã lưu \"{}\" vào Documents\\Yui\\Boards", file))
+}
+
+fn load(app: &AppHandle, name: &str) -> Result<String, String> {
+    let file = board::file_name(name).ok_or("tên bảng không hợp lệ")?;
+    let d = dir().ok_or("không có thư mục Documents")?;
+    let text = std::fs::read_to_string(d.join(&file)).map_err(|_| format!("không có bảng \"{name}\""))?;
+    let (mut nb, bad) = Board::from_text(&text);
+    nb.name = Some(file.trim_end_matches(".yuiboard").to_string());
+    let b = app.state::<Boards>();
+    let mut b = b.board.lock().unwrap();
+    nb.version = b.version + 1;
+    *b = nb;
+    Ok(if bad > 0 {
+        format!("đã mở \"{name}\" ({bad} dòng hỏng bị bỏ qua)")
+    } else {
+        format!("đã mở \"{name}\"")
+    })
+}
+
+/// A `B ...` line from yui.exe (the model's board tool).
+pub fn from_yui(app: &AppHandle, rest: &str) {
+    let (op, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+    let arg = arg.trim();
+    let note = match op {
+        "open" => {
+            open_window(app);
+            "đã mở bảng vẽ".to_string()
+        }
+        "close" => {
+            close_window(app);
+            "đã đóng bảng vẽ".to_string()
+        }
+        "new" => {
+            let b = app.state::<Boards>();
+            let mut b = b.board.lock().unwrap();
+            let v = b.version;
+            *b = Board::new();
+            b.version = v + 1;
+            "bảng mới".to_string()
+        }
+        "save" => save(app, arg).unwrap_or_else(|e| format!("lỗi: {e}")),
+        "load" => {
+            open_window(app);
+            load(app, arg).unwrap_or_else(|e| format!("lỗi: {e}"))
+        }
+        "list" => format!("các bảng đã lưu: {}", files().join(", ")),
+        "draw" => draw_physical(app, arg),
+        _ => return,
+    };
+    changed(app, &note);
+}
+
+/// A draw line in physical screen pixels, put on the board.
+fn draw_physical(app: &AppHandle, line: &str) -> String {
+    let Some((vx, vy, vw, vh)) = *app.state::<Boards>().view.lock().unwrap() else {
+        return "lỗi: bảng vẽ chưa hiện trên màn hình (board open trước)".into();
+    };
+    let k = board::W / vw.max(1.0);
+    let ky = board::H / vh.max(1.0);
+    let f = move |x: f64, y: f64| ((x - vx) * k, (y - vy) * ky);
+    let cmd = match parse_line(line) {
+        Ok(c) => c,
+        Err(e) => return format!("lỗi: {e}"),
+    };
+    let units = match cmd {
+        Command::Draw(s) => match s.mapped(&f, k) {
+            Some(s) => s.to_string(),
+            None => return format!("lỗi: bảng vẽ không có #N ({line})"),
+        },
+        Command::Edit(e) => e.mapped(&f).to_string(),
+        Command::Erase { id } => format!("erase @{id}"),
+        Command::Clear => "clear".into(),
+        other => return format!("lỗi: bảng vẽ không nhận \"{}\"", other.verb()),
+    };
+    let b = app.state::<Boards>();
+    let r = b.board.lock().unwrap().apply(&units);
+    match r {
+        Ok(r) => r,
+        Err(e) => format!("lỗi: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+#[tauri::command]
+pub fn board_info(app: AppHandle) -> Info {
+    info(&app)
+}
+
+/// The board drawn at `w` x `h` pixels, as a JPEG data URL.
+#[tauri::command]
+pub fn board_image(app: AppHandle, w: u32, h: u32, scale: f64) -> Result<String, String> {
+    let (w, h) = (w.clamp(64, 3840) as usize, h.clamp(40, 2400) as usize);
+    let mut c = Canvas::new(w, h);
+    let mut s = BoardSurface {
+        fit: Fit::new(w, h),
+        scale: scale.clamp(0.5, 4.0),
+        text: |t: &str, px: f64, bold: bool| text_mask(t, px, bold),
+    };
+    app.state::<Boards>().board.lock().unwrap().render(&mut c, &mut s);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for p in &c.px {
+        rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    let jpeg = frame::jpeg(
+        &Rgb {
+            width: w,
+            height: h,
+            data: rgb,
+        },
+        92,
+    )?;
+    Ok(format!("data:image/jpeg;base64,{}", base64(&jpeg)))
+}
+
+#[cfg(windows)]
+fn text_mask(t: &str, px: f64, bold: bool) -> yui_core::draw::Mask {
+    yui_win::overlay::text_mask(t, px, bold)
+}
+
+#[cfg(not(windows))]
+fn text_mask(_t: &str, _px: f64, _bold: bool) -> yui_core::draw::Mask {
+    yui_core::draw::Mask::default()
+}
+
+/// Where the board's picture is in the window (CSS pixels); the bar turns
+/// it into physical screen pixels for Yui's drawings.
+#[tauri::command]
+pub fn board_view(window: tauri::WebviewWindow, boards: State<Boards>, x: f64, y: f64, w: f64, h: f64) {
+    let (Ok(pos), Ok(k)) = (window.inner_position(), window.scale_factor()) else {
+        return;
+    };
+    *boards.view.lock().unwrap() = Some((pos.x as f64 + x * k, pos.y as f64 + y * k, w * k, h * k));
+}
+
+/// A line the person drew with the mouse, in board units.
+#[tauri::command]
+pub fn board_user(app: AppHandle, line: String) -> Result<String, String> {
+    let r = app.state::<Boards>().board.lock().unwrap().apply(&line);
+    changed(&app, &format!("người dùng: {line}"));
+    r
+}
+
+#[tauri::command]
+pub fn board_save(app: AppHandle, name: String) -> Result<String, String> {
+    let r = save(&app, &name);
+    changed(&app, r.as_deref().unwrap_or("lưu lỗi"));
+    r
+}
+
+#[tauri::command]
+pub fn board_open(app: AppHandle, name: String) -> Result<String, String> {
+    let r = load(&app, &name);
+    changed(&app, r.as_deref().unwrap_or("mở lỗi"));
+    r
+}
+
+#[tauri::command]
+pub fn board_new(app: AppHandle) {
+    from_yui(&app, "new");
+}
+
+/// The window closed: Yui must stop drawing on it.
+#[tauri::command]
+pub fn board_closed(app: AppHandle) {
+    *app.state::<Boards>().view.lock().unwrap() = None;
+    changed(&app, "người dùng đóng bảng vẽ");
+}
+
+fn base64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        s.push(T[(n >> 18) as usize & 63] as char);
+        s.push(T[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(super::base64(b"Man"), "TWFu");
+        assert_eq!(super::base64(b"Ma"), "TWE=");
+        assert_eq!(super::base64(b"M"), "TQ==");
+    }
+}

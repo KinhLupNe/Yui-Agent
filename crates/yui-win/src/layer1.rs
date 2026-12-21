@@ -136,6 +136,16 @@ pub fn only_captions() -> bool {
     with(|l| l.scene.only_captions())
 }
 
+/// Erase by sweeping, lasso, copy, cut or paste; what changed.
+pub fn edit(e: &draw::Edit) -> Result<String, String> {
+    start();
+    with(|l| {
+        let r = l.scene.edit(e, now_ms())?;
+        l.version += 1;
+        Ok(r)
+    })
+}
+
 pub fn clear() {
     with(|l| {
         l.scene.clear(now_ms());

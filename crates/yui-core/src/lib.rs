@@ -4,6 +4,7 @@
 
 pub mod apps;
 pub mod art;
+pub mod board;
 pub mod command;
 pub mod coords;
 pub mod draw;

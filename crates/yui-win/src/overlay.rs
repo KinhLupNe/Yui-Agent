@@ -257,7 +257,7 @@ pub(crate) fn make_window(title: PCWSTR) -> Option<HWND> {
 }
 
 /// Text as a coverage mask (GDI, Segoe UI), `px` tall, for layer 1.
-pub(crate) fn text_mask(text: &str, px: f64, bold: bool) -> Mask {
+pub fn text_mask(text: &str, px: f64, bold: bool) -> Mask {
     let wide: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: a scratch DC and font, released below.
     unsafe {

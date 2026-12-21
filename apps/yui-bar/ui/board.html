@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yui: bảng vẽ</title>
+  <link rel="stylesheet" href="board.css">
+  <script src="board.js" defer></script>
+</head>
+<body>
+  <header class="tools" role="toolbar" aria-label="Công cụ bảng vẽ">
+    <div class="group" id="tools">
+      <button type="button" data-tool="pen" class="on" title="Bút (P)">✏️ Bút</button>
+      <button type="button" data-tool="marker" title="Bút tô nền (H)">🖍️ Tô nền</button>
+      <button type="button" data-tool="eraser" title="Tẩy: kéo qua nét cần xoá (E)">🧽 Tẩy</button>
+      <button type="button" data-tool="select" title="Khoanh vùng để chọn (S)">➰ Khoanh chọn</button>
+      <button type="button" data-tool="paste" id="pasteTool" title="Bấm vào chỗ muốn dán (Ctrl+V)" disabled>📋 Dán</button>
+    </div>
+    <div class="group">
+      <button type="button" id="copy" title="Chép phần đã khoanh (Ctrl+C)" disabled>Chép</button>
+      <button type="button" id="cut" title="Cắt phần đã khoanh (Ctrl+X)" disabled>Cắt</button>
+    </div>
+    <div class="group colors" id="colors" aria-label="Màu">
+      <button type="button" data-color="accent" class="on" title="Tím"></button>
+      <button type="button" data-color="red" title="Đỏ"></button>
+      <button type="button" data-color="yellow" title="Vàng"></button>
+      <button type="button" data-color="green" title="Xanh lá"></button>
+      <button type="button" data-color="blue" title="Xanh dương"></button>
+      <button type="button" data-color="white" title="Trắng"></button>
+    </div>
+    <div class="group right">
+      <button type="button" id="new" title="Bảng mới">Mới</button>
+      <button type="button" id="clear" title="Xoá hết">Xoá hết</button>
+      <select id="files" title="Mở bảng đã lưu (Ctrl+O)" aria-label="Mở bảng đã lưu"><option value="">Mở bảng…</option></select>
+      <button type="button" id="save" title="Lưu (Ctrl+Shift+S)">Lưu</button>
+    </div>
+  </header>
+  <main id="stage">
+    <div id="paper">
+      <img id="view" alt="Bảng vẽ">
+      <canvas id="ink"></canvas>
+    </div>
+  </main>
+  <footer id="status" role="status" aria-live="polite">Bảng mới</footer>
+  <dialog id="saveDlg">
+    <form method="dialog">
+      <label>Tên bảng <input id="saveName" type="text" spellcheck="false" required></label>
+      <menu><button value="cancel" formnovalidate>Huỷ</button><button value="ok" id="saveOk">Lưu</button></menu>
+    </form>
+  </dialog>
+</body>
+</html>

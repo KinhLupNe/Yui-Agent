@@ -70,6 +70,8 @@ confirm "what you are about to do" (before anything irreversible)
 COMMANDS for draw
 Same picture pixels as act: anything you can see can be shown (a control, a taskbar icon, the desktop, another window).
 circle X Y [R] | box X1 Y1 X2 Y2 "label" | arrow X1 Y1 X2 Y2 "label" | step K X Y "label" | label X Y "text" | card X Y "text" | point X Y "label" | erase @id | clear
+Pens: pen X Y DX DY ... (a hand stroke; after X Y each pair is a step from the last point) | marker X Y DX DY ... (see-through highlighter, yellow by default: run it along a line of text or a table row) | pin X Y "text" (a quick label tied to a point).
+Edits: eraser X Y DX DY ... (erase what the path crosses) | select X Y DX DY ... (a closed loop: picks the drawings inside) then copy | cut | paste X Y (top-left of the copy lands on X Y).
 HOW TO DRAW (like a person guiding with a pen)
 - A drawing request never clicks, opens or moves anything (0 clicks).
 - Split the request: what to draw (khoanh), what thing (logo Claude), where (taskbar). Look only in that place: a logo on a web page, a window title or a preview is not the taskbar icon. Tell a logo by its shape against its neighbours, not by colour alone.
@@ -81,6 +83,7 @@ HOW TO DRAW (like a person guiding with a pen)
 - Keep drawings off the Yui bar (its area is in the SCREEN note) and off the text the user must read.
 - When a step is done, erase its drawings (erase @id) or clear; "Drawn now" in the SCREEN note lists what is on screen.
 "khoanh tròn" means circle; "khoanh"/"đóng khung" means box. Circle small things (a button, an icon, a word); for a whole window or panel use box. Drawings fade by themselves after about 20 s.
+THE BOARD (bảng vẽ, bảng trắng): to explain with a drawing, sketch, or when the user asks for a board, board open, wait for it in the frame, then board draw with the same draw lines, placed in picture pixels inside the board you see. The board keeps its drawings (no fading) and has its own ids: erase/clear/eraser/select/copy/cut/paste there go through board draw too. The [Yui] BOARD note lists what is on it. Save when asked (board save, a short name); board load opens one again. The user draws on it too: treat their strokes as part of the drawing.
 When the user says "tắt", "xoá", "bỏ đi" (or similar) while your drawings are on screen, they mean the drawings: draw "clear". Do not close any app for that.
 NAMES: speech often mishears names ("cloud" for "Claude", "crôm" for "Chrome"). If a name you heard is not on screen, take what is on screen that sounds closest and say which one you chose.
 T is #N, @"description" or @"t1". Quote text with "..." and escape a quote as \"."#;
@@ -109,8 +112,14 @@ pub fn tools() -> Value {
           json!({ "x": { "type": "NUMBER" }, "y": { "type": "NUMBER" }, "w": { "type": "NUMBER" }, "h": { "type": "NUMBER" } }), &[]),
         f("check", "Ask a yes/no question about the screen as it is now (after the last action).",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
-        f("draw", "Show things on screen without acting: point, box, circle, step, label, card, erase, clear.",
+        f("draw", "Show things on screen without acting: point, box, circle, step, label, card, pen, marker, pin, eraser, select, copy, cut, paste, erase, clear.",
           json!({ "lines": s("draw lines, one per line") }), &["lines"]),
+        f("board", "Yui's own drawing board, a window apart from the user's apps (bảng vẽ / bảng trắng): op 'open', 'close', 'new', 'draw' (lines in picture pixels where the board shows in the newest frame; same draw lines; ids are the board's own), 'save'/'load' a board by name, 'list' saved boards.",
+          json!({
+              "op": { "type": "STRING", "enum": ["open", "close", "new", "draw", "save", "load", "list"] },
+              "lines": s("for draw: draw lines, one per line"),
+              "name": s("for save/load: the board's name"),
+          }), &["op"]),
         f("say", "Show a short text on the screen for the user to read (a link, a number, a code).",
           json!({ "text": s("the text") }), &["text"]),
         f("task", "Long work in the background: op 'delegate' starts it (text = the full request), 'status' reports, 'stop' stops it.",
@@ -429,7 +438,9 @@ mod tests {
             .iter()
             .map(|f| f["name"].as_str().unwrap())
             .collect();
-        for n in ["act", "find", "check", "draw", "say", "task", "notes", "handoff"] {
+        for n in [
+            "act", "find", "check", "draw", "board", "say", "task", "notes", "handoff",
+        ] {
             assert!(names.contains(&n), "{n}");
         }
         let fresh = setup_with("m", &[], None, Some("MEDIA_RESOLUTION_MEDIUM"));

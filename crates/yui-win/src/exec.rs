@@ -943,6 +943,7 @@ impl Session {
             }
             Command::Erase { id } => layer1::erase(*id)?,
             Command::Clear => layer1::clear(),
+            Command::Edit(e) => note = Some(layer1::edit(e)?),
             Command::WaitUser { hint } => {
                 let hint = hint.clone();
                 note = Some(if self.wait_user(&hint, Duration::from_secs(90)) {

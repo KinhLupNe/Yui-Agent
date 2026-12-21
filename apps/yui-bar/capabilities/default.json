@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The bar and the flow-log viewer: events and window basics only.",
-  "windows": ["bar", "log"],
-  "permissions": ["core:default"]
+  "description": "The bar, the flow-log viewer and the drawing board: events and window basics only.",
+  "windows": [
+    "bar",
+    "log",
+    "board"
+  ],
+  "permissions": [
+    "core:default"
+  ]
 }
