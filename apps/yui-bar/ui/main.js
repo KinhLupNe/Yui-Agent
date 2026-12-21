@@ -81,6 +81,13 @@ listen("yui-done", ({ payload }) => {
   }
 });
 
+// A one-off message when the bar starts (which hotkey opens it).
+listen("bar-notice", ({ payload }) => {
+  if (state !== "idle") return;
+  show(String(payload));
+  input.focus();
+});
+
 listen("bar-open", () => {
   if (state !== "working") reset();
 });

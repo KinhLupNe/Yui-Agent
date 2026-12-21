@@ -1,6 +1,6 @@
 //! Yui's command bar (design 7.5).
 //!
-//! A hotkey (Ctrl+Alt+Space by default, `YUI_BAR_HOTKEY` to change) opens a
+//! A hotkey (Ctrl+Alt+Y by default, `YUI_BAR_HOTKEY` to change) opens a
 //! small bar over the window you were using. Enter hands the request to
 //! `yui ask --hwnd <that window>`; the bar then stops taking focus, shows
 //! what Yui is doing line by line, and fades out when it is done. Stopping
@@ -17,11 +17,13 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
+/// Tried in order until one registers. Ctrl+Alt+Space is taken by other
+/// assistants' quick-entry boxes, so it is not offered.
+const HOTKEYS: [&str; 3] = ["Ctrl+Alt+Y", "Super+Alt+Y", "Ctrl+Shift+Y"];
 
 #[derive(Default)]
 struct Bar {
@@ -250,7 +252,6 @@ fn submit(app: AppHandle, window: WebviewWindow, bar: State<Bar>, text: String) 
 
 fn main() {
     let hotkey = std::env::var("YUI_BAR_HOTKEY").ok().filter(|h| !h.trim().is_empty());
-    let hotkey_text = hotkey.unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
 
     tauri::Builder::default()
         .manage(Bar::default())
@@ -265,12 +266,21 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![submit, hide])
         .setup(move |app| {
-            let shortcut: Shortcut = hotkey_text
-                .parse()
-                .or_else(|_| DEFAULT_HOTKEY.parse())
-                .map_err(|e| format!("phím tắt không hợp lệ: {e}"))?;
-            if let Err(e) = app.global_shortcut().register(shortcut) {
-                eprintln!("không đăng ký được phím tắt {hotkey_text}: {e}");
+            // The user's choice first, then the defaults.
+            let mut tried = Vec::new();
+            let mut chosen: Option<String> = None;
+            for text in hotkey.iter().map(String::as_str).chain(HOTKEYS) {
+                if tried.contains(&text) {
+                    continue;
+                }
+                tried.push(text);
+                let Ok(shortcut) = text.parse::<Shortcut>() else {
+                    continue;
+                };
+                if app.global_shortcut().register(shortcut).is_ok() {
+                    chosen = Some(text.to_string());
+                    break;
+                }
             }
 
             #[cfg(windows)]
@@ -280,18 +290,32 @@ fn main() {
                 win::exclude_from_capture(h);
             }
 
-            let open = MenuItem::with_id(
-                app,
-                "open",
-                format!("Mở thanh lệnh ({hotkey_text})"),
-                true,
-                None::<&str>,
-            )?;
+            let open_label = match &chosen {
+                Some(k) => format!("Mở thanh lệnh ({k})"),
+                None => "Mở thanh lệnh".to_string(),
+            };
+            let tip = match &chosen {
+                Some(k) => format!("Yui: {k} hoặc bấm vào đây để mở thanh lệnh"),
+                None => "Yui: bấm vào đây để mở thanh lệnh (chưa đăng ký được phím tắt)".to_string(),
+            };
+            let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             let mut tray = TrayIconBuilder::with_id("yui")
-                .tooltip(format!("Yui: {hotkey_text} để mở thanh lệnh"))
+                .tooltip(tip)
                 .menu(&menu)
+                // Left click opens the bar; the menu is on the right button.
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = e
+                    {
+                        open_bar(tray.app_handle());
+                    }
+                })
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => open_bar(app),
                     "quit" => app.exit(0),
@@ -301,6 +325,25 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+
+            // Say once which key opens the bar, or that none could be taken.
+            let notice = match &chosen {
+                Some(k) if hotkey.as_deref().is_some_and(|h| h != k) => Some(format!(
+                    "Phím {} đã bị app khác dùng. Mở Yui bằng {k}.",
+                    hotkey.as_deref().unwrap_or("")
+                )),
+                Some(k) => Some(format!("Yui sẵn sàng. Bấm {k} ở bất kỳ cửa sổ nào để mở thanh lệnh.")),
+                None => Some("Không đăng ký được phím tắt nào. Bấm icon Yui ở khay hệ thống để mở thanh lệnh.".into()),
+            };
+            if let Some(text) = notice {
+                let handle = app.handle().clone();
+                open_bar(&handle);
+                // The page may not be listening yet: wait for it to load.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    let _ = handle.emit_to("bar", "bar-notice", text);
+                });
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
