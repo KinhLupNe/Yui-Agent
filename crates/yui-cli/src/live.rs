@@ -1768,6 +1768,7 @@ pub fn main(args: &Args) -> ExitCode {
     // Crash recovery (design 8.7 part 4): a work a Yui left running when it
     // died is offered back, never carried on without the user.
     let mut recovery_note: Option<String> = None;
+    let mut recovered: Option<String> = None;
     if let Some(m) = mem.as_mut() {
         let me = std::process::id();
         let paused = m.recover(|pid| pid != me && yui_alive(pid)).unwrap_or_default();
@@ -1777,7 +1778,7 @@ pub fn main(args: &Args) -> ExitCode {
             }
             m.set_work(&p.work);
             recovery_note = Some(recovery_text(p));
-            trace::note(L::Memory, L::Core, "khôi phục sau khi Yui bị tắt ngang", &p.snapshot);
+            recovered = Some(p.snapshot.clone());
             out.line(
                 'N',
                 "Lần trước Yui bị tắt ngang khi đang làm dở. Nói \"làm tiếp\" để Yui làm tiếp, hoặc nói việc mới.",
@@ -1886,6 +1887,9 @@ pub fn main(args: &Args) -> ExitCode {
         "Yui Live khởi động",
         &format!("{} khoá API, cửa sổ đích {target0}", keys.len()),
     );
+    if let Some(snap) = recovered {
+        trace::note(L::Memory, L::Core, "khôi phục sau khi Yui bị tắt ngang", &snap);
+    }
     // Drawings fade by themselves, as in Freefall: the screen stays clean.
     // The fade time from the settings (0: drawings stay until erased).
     let ttl = std::env::var("YUI_DRAW_TTL_MS")
@@ -2026,6 +2030,8 @@ pub fn main(args: &Args) -> ExitCode {
                     pending_board = Some(note);
                 }
                 Ok(Ctl::Text(t)) => {
+                    // Typing this request is not "the user took over".
+                    yui_win::hook::forget_touch();
                     trace::next_turn();
                     first_heard = true;
                     first_said = true;
