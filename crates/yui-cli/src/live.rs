@@ -323,6 +323,64 @@ struct Crop {
     h: u32,
     /// Output pixels per screen pixel (below 1 shrinks, above 1 enlarges).
     zoom: f64,
+    /// Pieces a long thin strip is cut into, stacked top to bottom, so the
+    /// model sees a near-square picture (a 1920x48 taskbar squashed into
+    /// its square input lost where things are along it). 1 = as it is.
+    fold: u32,
+}
+
+/// Grey rows between the pieces of a folded strip (source pixels).
+const FOLD_GAP: u32 = 6;
+/// Pieces overlap this much, so nothing is cut in two (source pixels).
+const FOLD_OVERLAP: u32 = 48;
+
+impl Crop {
+    /// A strip cut into near-square stacked pieces, enlarged to about 900 px.
+    fn folded(x: u32, y: u32, w: u32, h: u32) -> Crop {
+        let fold = ((w as f64 / h.max(1) as f64).sqrt().round() as u32).clamp(1, 8);
+        let mut c = Crop {
+            x,
+            y,
+            w,
+            h,
+            zoom: 1.0,
+            fold,
+        };
+        let (sw, ch) = c.canvas();
+        c.zoom = (900.0 / sw.max(ch).max(1) as f64).clamp(1.0, 3.0);
+        c
+    }
+
+    /// Width of one piece (source pixels).
+    fn piece(&self) -> u32 {
+        let k = self.fold.max(1);
+        if k == 1 {
+            return self.w;
+        }
+        (self.w + (k - 1) * FOLD_OVERLAP).div_ceil(k)
+    }
+
+    /// The picture before zoom: (width, height) in source pixels.
+    fn canvas(&self) -> (u32, u32) {
+        let k = self.fold.max(1);
+        (self.piece(), k * self.h + (k - 1) * FOLD_GAP)
+    }
+
+    /// A canvas point (source pixels, before zoom) back on the screen,
+    /// inside piece `row`.
+    fn unfold(&self, x: f64, y: f64, row: u32) -> (u32, u32) {
+        let row = row.min(self.fold.max(1) - 1);
+        let step = self.piece().saturating_sub(FOLD_OVERLAP);
+        let top = (row * (self.h + FOLD_GAP)) as f64;
+        let sx = (x.max(0.0) as u32).min(self.piece().saturating_sub(1)) + row * step;
+        let sy = ((y - top).max(0.0) as u32).min(self.h.saturating_sub(1));
+        (self.x + sx.min(self.w.saturating_sub(1)), self.y + sy)
+    }
+
+    /// The piece a canvas row `y` (source pixels) falls in.
+    fn row_at(&self, y: f64) -> u32 {
+        ((y.max(0.0) / (self.h + FOLD_GAP) as f64) as u32).min(self.fold.max(1) - 1)
+    }
 }
 
 /// Ask the vision model for a box around `desc` inside `c`. The answer is
@@ -336,16 +394,26 @@ fn locate_in(
     deadline: Option<Instant>,
 ) -> Result<Option<(u32, u32, u32, u32)>, String> {
     let z = c.zoom.max(0.1);
+    let (cw, chh) = c.canvas();
     let (ow, oh) = (
-        ((c.w as f64) * z).round().max(1.0) as usize,
-        ((c.h as f64) * z).round().max(1.0) as usize,
+        ((cw as f64) * z).round().max(1.0) as usize,
+        ((chh as f64) * z).round().max(1.0) as usize,
     );
+    let step = c.piece().saturating_sub(FOLD_OVERLAP) as usize;
     let mut data = Vec::with_capacity(ow * oh * 3);
     for yy in 0..oh {
-        let sy = (c.y as usize + (yy as f64 / z) as usize).min(f.height - 1);
-        let row = sy * f.width;
+        let cy = yy as f64 / z;
+        let piece = (cy as u32) / (c.h + FOLD_GAP);
+        let in_y = cy as u32 - piece * (c.h + FOLD_GAP);
+        if in_y >= c.h {
+            // The grey bar between two pieces.
+            data.extend(std::iter::repeat_n(128u8, ow * 3));
+            continue;
+        }
+        let sy = (c.y + in_y) as usize;
+        let row = sy.min(f.height - 1) * f.width;
         for xx in 0..ow {
-            let sx = (c.x as usize + (xx as f64 / z) as usize).min(f.width - 1);
+            let sx = (c.x as usize + piece as usize * step + (xx as f64 / z) as usize).min(f.width - 1);
             let i = (row + sx) * 3;
             data.extend_from_slice(&f.data[i..i + 3]);
         }
@@ -356,7 +424,12 @@ fn locate_in(
         data,
     };
     let jpeg = frame::jpeg(&img, 85)?;
-    let user = if c.w == f.width as u32 && c.h == f.height as u32 {
+    let user = if c.fold > 1 {
+        format!(
+            "Find: {desc}\nThis is the Windows taskbar, cut into {} pieces stacked top to bottom (the left end is the top piece), with grey bars between them. Box the thing in this picture.",
+            c.fold
+        )
+    } else if c.w == f.width as u32 && c.h == f.height as u32 {
         format!("Find: {desc}")
     } else {
         format!("Find: {desc}\nThis is a close-up of one part of the screen.")
@@ -378,6 +451,14 @@ fn locate_in(
     let (ymin, xmin, ymax, xmax) = (n[0].min(n[2]), n[1].min(n[3]), n[0].max(n[2]), n[1].max(n[3]));
     if !(0.0..=1000.0).contains(&xmin) || !(0.0..=1000.0).contains(&ymax) || xmax > 1000.0 || ymin < 0.0 {
         return Ok(None);
+    }
+    if c.fold > 1 {
+        let (x0, y0) = (xmin / 1000.0 * cw as f64, ymin / 1000.0 * chh as f64);
+        let (x1, y1) = (xmax / 1000.0 * cw as f64, ymax / 1000.0 * chh as f64);
+        let row = c.row_at((y0 + y1) / 2.0);
+        let (a, b) = c.unfold(x0, y0, row);
+        let (cc, d) = c.unfold(x1, y1, row);
+        return Ok(Some((a, b, cc.max(a + 1), d.max(b + 1))));
     }
     let px = |v: f64, len: u32| (v / 1000.0 * len as f64).round() as u32;
     Ok(Some((
@@ -404,6 +485,8 @@ struct Hands {
     bar: isize,
     /// The drawing board's paper on screen (physical px x, y, w, h).
     board_view: Option<(f64, f64, f64, f64)>,
+    /// The accessibility reader, made the first time the taskbar is asked.
+    uia: Option<uia::Uia>,
     /// The last frame sent to the model (the Frame Fence compares with it).
     seen: Arc<Mutex<Option<Arc<Rgb>>>>,
 }
@@ -448,6 +531,55 @@ impl Hands {
             self.last_note = note.clone();
             let _ = self.tx.send(FromHands::Screen(note));
         }
+    }
+
+    /// A taskbar button whose accessible name names the thing asked for
+    /// ("Claude - 1 running window" for "icon Claude trên taskbar"), as a
+    /// place on the current frame.
+    fn taskbar_button(&mut self, desc: &str) -> Option<Place> {
+        let t0 = Instant::now();
+        let bar = focus::shell_window()?;
+        let tb = focus::taskbar_rect()?;
+        if self.uia.is_none() {
+            self.uia = uia::Uia::new().ok();
+        }
+        let roots = self.uia.as_mut()?.read(bar).ok()?;
+        let mut buttons = Vec::new();
+        let mut stack: Vec<&yui_core::table::RawNode> = roots.iter().collect();
+        while let Some(n) = stack.pop() {
+            let r = n.rect;
+            let inside = r.w > 4 && r.h > 4 && r.w <= 400 && r.h <= tb.h + 8 && tb.intersects(&r);
+            if inside && !n.offscreen && !n.name.trim().is_empty() {
+                buttons.push((n.name.clone(), r));
+            }
+            stack.extend(n.children.iter());
+        }
+        let names: Vec<&str> = buttons.iter().map(|(n, _)| n.as_str()).collect();
+        let Some(i) = pick_button(desc, &names) else {
+            trace::hop(
+                L::Hands,
+                L::Hands,
+                "nút taskbar theo tên: không khớp, nhìn ảnh",
+                Some(t0.elapsed().as_secs_f64() * 1000.0),
+                None,
+                &format!("{} nút", buttons.len()),
+            );
+            return None;
+        };
+        let (name, r) = &buttons[i];
+        let reg = self.s.as_ref()?.frame.region;
+        let cx = (r.x + r.w / 2 - reg.x).max(0) as u32;
+        let cy = (r.y + r.h / 2 - reg.y).max(0) as u32;
+        let rad = (((r.w * r.w + r.h * r.h) as f64).sqrt() / 2.0 + 4.0).round().max(12.0) as u32;
+        trace::hop(
+            L::Hands,
+            L::Hands,
+            "nút taskbar theo tên: thấy",
+            Some(t0.elapsed().as_secs_f64() * 1000.0),
+            None,
+            &format!("\"{name}\" ở {},{} {}x{} (px màn hình)", r.x, r.y, r.w, r.h),
+        );
+        Some(Place::Point(cx, cy, rad))
     }
 
     /// The board's paper in picture px, when the board is open and shown.
@@ -527,14 +659,29 @@ impl Hands {
         if let Some(p) = self.places.get(desc.trim()) {
             return Ok(p.clone());
         }
+        let key = desc.trim().to_lowercase();
+        // The taskbar's own buttons carry their app's name: when the
+        // request names one, its box is exact and needs no picture.
+        if taskbar_words(&key)
+            && let Some(p) = self.taskbar_button(desc)
+        {
+            return Ok(p);
+        }
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
-        let k = s
-            .frames()
-            .and_then(|f| f.latest())
-            .ok_or("không chụp được màn hình để tìm")?;
+        // Right after the eyes moved (to the taskbar, say) the first frame
+        // can still be on its way.
+        let wait = Instant::now() + Duration::from_millis(1200);
+        let k = loop {
+            if let Some(k) = s.frames().and_then(|f| f.latest()) {
+                break k;
+            }
+            if Instant::now() >= wait {
+                return Err("không chụp được màn hình để tìm".into());
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
         let f = &k.frame;
         let (fw, fh) = (f.width as u32, f.height as u32);
-        let key = desc.trim().to_lowercase();
         if let Some((_, p, _)) = self
             .found
             .iter()
@@ -559,12 +706,20 @@ impl Hands {
             let y0 = (r.y - region.y).clamp(0, fh as i32) as u32;
             let x1 = (r.x + r.w - region.x).clamp(0, fw as i32) as u32;
             let y1 = (r.y + r.h - region.y).clamp(0, fh as i32) as u32;
-            (x1 > x0 + 16 && y1 > y0 + 8).then_some(Crop {
-                x: x0,
-                y: y0,
-                w: x1 - x0,
-                h: y1 - y0,
-                zoom: 1.0,
+            (x1 > x0 + 16 && y1 > y0 + 8).then(|| {
+                if x1 - x0 >= y1 - y0 {
+                    Crop::folded(x0, y0, x1 - x0, y1 - y0)
+                } else {
+                    // A taskbar on the left or right: tall, not wide.
+                    Crop {
+                        x: x0,
+                        y: y0,
+                        w: x1 - x0,
+                        h: y1 - y0,
+                        zoom: 1.0,
+                        fold: 1,
+                    }
+                }
             })
         });
         let narrowed = strip.is_some();
@@ -574,6 +729,7 @@ impl Hands {
             w: fw,
             h: fh,
             zoom: 1.0,
+            fold: 1,
         });
         let not_found = || format!("không thấy \"{desc}\" trên màn hình");
         let t0 = Instant::now();
@@ -613,6 +769,7 @@ impl Hands {
             w: side.min(fw),
             h: side.min(fh),
             zoom: (768.0 / side.min(fw).max(1) as f64).clamp(1.0, 3.0),
+            fold: 1,
         };
         let t1 = Instant::now();
         // The close look only sharpens the aim: at most PASS2_WAIT, then
@@ -1266,6 +1423,7 @@ fn hands(
         last_note: String::new(),
         bar: 0,
         board_view: None,
+        uia: None,
         seen,
     };
     let _ = h.aim(target);
@@ -2852,6 +3010,80 @@ fn board_note(j: &str) -> String {
     )
 }
 
+/// Words of a request that say where or what kind, not which one.
+const PLACE_WORDS: &[&str] = &[
+    "icon",
+    "biểu",
+    "tượng",
+    "nút",
+    "button",
+    "trên",
+    "dưới",
+    "trong",
+    "của",
+    "cái",
+    "thanh",
+    "taskbar",
+    "task",
+    "bar",
+    "tác",
+    "vụ",
+    "khay",
+    "hệ",
+    "thống",
+    "ứng",
+    "dụng",
+    "app",
+    "the",
+    "on",
+    "in",
+    "of",
+    "góc",
+    "phải",
+    "trái",
+    "màn",
+    "hình",
+    "chỗ",
+    "biểu_tượng",
+];
+
+/// The one name among `names` that the request's own words point to
+/// (most of its words in it); none when two tie or nothing matches.
+fn pick_button(desc: &str, names: &[&str]) -> Option<usize> {
+    let words = |t: &str| -> Vec<String> {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3 || w.chars().any(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .collect()
+    };
+    let want: Vec<String> = words(desc)
+        .into_iter()
+        .filter(|w| !PLACE_WORDS.contains(&w.as_str()))
+        .collect();
+    if want.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, usize)> = None;
+    let mut tie = false;
+    for (i, n) in names.iter().enumerate() {
+        let have = words(n);
+        let score = want.iter().filter(|w| have.contains(w)).count();
+        if score == 0 {
+            continue;
+        }
+        match best {
+            Some((_, b)) if score < b => {}
+            Some((_, b)) if score == b => tie = true,
+            _ => {
+                best = Some((i, score));
+                tie = false;
+            }
+        }
+    }
+    if tie { None } else { best.map(|(i, _)| i) }
+}
+
 /// Whether `pid` is a running Yui (a PID reused by another program does
 /// not count).
 /// Whether a description puts the thing on the taskbar.
@@ -2925,5 +3157,52 @@ fn notes(mem: Option<&Memory>, call: &ToolCall) -> Value {
     match r {
         Ok(t) => json!({ "result": t, "ok": true }),
         Err(e) => json!({ "result": format!("lỗi: {e}"), "ok": false }),
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    #[test]
+    fn a_taskbar_button_is_picked_by_its_app_name() {
+        let names = [
+            "Start",
+            "Search",
+            "Claude - 1 running window",
+            "Google Chrome",
+            "Notification Center",
+        ];
+        assert_eq!(pick_button("icon Claude trên taskbar", &names), Some(2));
+        assert_eq!(pick_button("nút Start trên thanh taskbar", &names), Some(0));
+        assert_eq!(pick_button("chrome on the taskbar", &names), Some(3));
+        assert_eq!(pick_button("icon trên taskbar", &names), None);
+        assert_eq!(pick_button("Zalo trên taskbar", &names), None);
+    }
+
+    #[test]
+    fn two_equal_matches_are_left_to_the_eyes() {
+        let names = ["Claude - 1 running window", "Claude Code"];
+        assert_eq!(pick_button("Claude trên taskbar", &names), None);
+        assert_eq!(pick_button("Claude Code trên taskbar", &names), Some(1));
+    }
+
+    #[test]
+    fn a_folded_strip_maps_back_to_the_screen() {
+        let c = Crop::folded(0, 1032, 1920, 48);
+        assert!(c.fold >= 4, "fold {}", c.fold);
+        let (cw, ch) = c.canvas();
+        assert!(cw <= ch * 2 && ch <= cw * 2, "{cw}x{ch} not near square");
+        // Every screen x is in some piece.
+        let step = c.piece() - FOLD_OVERLAP;
+        assert!(step * (c.fold - 1) + c.piece() >= 1920);
+        // A point in piece 2 at x 10 is 2 steps along the strip.
+        let top2 = (2 * (48 + FOLD_GAP)) as f64;
+        assert_eq!(c.unfold(10.0, top2 + 20.0, 2), (2 * step + 10, 1052));
+        assert_eq!(c.row_at(top2 + 20.0), 2);
+        // Far right of the last piece stays on the screen.
+        let last = c.fold - 1;
+        let (x, _) = c.unfold(cw as f64 + 50.0, (last * (48 + FOLD_GAP)) as f64, last);
+        assert!(x < 1920);
     }
 }

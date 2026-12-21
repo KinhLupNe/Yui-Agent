@@ -120,16 +120,52 @@ pub struct View {
     boards_dir: String,
 }
 
+/// How many keys yui.exe will find: this process's environment, else the
+/// user's registry environment (a key set after the bar started), the same
+/// two places yui.exe reads. Only counted, never kept or shown.
 fn key_count() -> usize {
-    let many = std::env::var("GEMINI_API_KEYS").unwrap_or_default();
-    let mut n = many
-        .split([',', ';', ' ', '\n'])
-        .filter(|k| !k.trim().is_empty())
-        .count();
-    if n == 0 && std::env::var("GEMINI_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
-        n = 1;
+    let mut seen: Vec<String> = Vec::new();
+    for name in ["GEMINI_API_KEYS", "GEMINI_API_KEY"] {
+        let Some(list) = env_var(name) else { continue };
+        for k in list.split([',', ';', ' ', '\n', '\r', '\t']) {
+            let k = k.trim().trim_matches('"');
+            if !k.is_empty() && !seen.iter().any(|o| o == k) {
+                seen.push(k.to_string());
+            }
+        }
     }
-    n
+    seen.len()
+}
+
+fn env_var(name: &str) -> Option<String> {
+    if let Ok(v) = std::env::var(name)
+        && !v.trim().is_empty()
+    {
+        return Some(v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("reg")
+            .args(["query", "HKCU\\Environment", "/v", name])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let line = line.trim_start();
+            if let Some(rest) = line.strip_prefix(name)
+                && rest.starts_with(char::is_whitespace)
+            {
+                let rest = rest.trim_start();
+                let value = rest.split_once(char::is_whitespace).map_or("", |(_, v)| v.trim());
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 #[tauri::command]
