@@ -317,3 +317,32 @@ pub fn window_rect(w: Win) -> Rect {
     }
     Rect::from_ltrb(r.left, r.top, r.right, r.bottom)
 }
+
+/// Whether a Vietnamese IME that rewrites injected keys is running.
+pub fn vietnamese_ime_running() -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: a process snapshot walked with a sized entry, then closed.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            if yui_core::typing::is_vietnamese_ime(&String::from_utf16_lossy(&e.szExeFile[..n])) {
+                found = true;
+                break;
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}

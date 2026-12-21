@@ -152,6 +152,8 @@ pub struct Session {
     cmd_text: String,
     /// The current line already clicked, pressed or typed something.
     effect: bool,
+    /// A Vietnamese IME (UniKey, EVKey...) runs: non-ASCII text is pasted.
+    ime: bool,
 }
 
 impl Session {
@@ -190,6 +192,7 @@ impl Session {
             line_no: 0,
             cmd_text: String::new(),
             effect: false,
+            ime: focus::vietnamese_ime_running(),
         })
     }
 
@@ -385,6 +388,8 @@ impl Session {
             }
         };
         let mut note = None;
+        // (field text before, text typed) for a `type` line.
+        let mut typed: Option<(Option<String>, String)> = None;
         match cmd {
             Command::Click { target, button, double } => {
                 if let Some(t) = target {
@@ -454,14 +459,15 @@ impl Session {
             }
             Command::Type { target, text } => {
                 expect = Expect::ValueChange;
-                let chars = text.chars().count();
+                let before: Option<String>;
                 if let Some(n) = target {
                     let (_, e) = self.fly_to(Target::Element(*n), speed)?;
                     let e = e.expect("element target");
                     if e.password {
                         return Err(Fail::Error(format!("#{n} là ô mật khẩu, Yui không gõ vào đó")));
                     }
-                    if typing::method(chars, self.uia.settable(&e)) == Method::SetValue {
+                    if typing::method(text, self.uia.settable(&e), self.ime) == Method::SetValue {
+                        before = self.uia.text(Some(&e));
                         baseline(self, Some(&e), expect);
                         halt_check()?;
                         self.effect = true;
@@ -472,15 +478,18 @@ impl Session {
                         // Click to put the caret in the field, then type.
                         self.click_here(Button::Left, false)?;
                         sleep_checked(60)?;
+                        before = self.uia.text(Some(&e));
                         baseline(self, Some(&e), expect);
                         note = Some(self.type_text(text)?);
                         field = Some(e);
                     }
                 } else {
                     self.fence(None)?;
+                    before = self.uia.text(None);
                     baseline(self, None, expect);
                     note = Some(self.type_text(text)?);
                 }
+                typed = Some((before, text.clone()));
             }
             Command::Press { chord } => {
                 self.fence(None)?;
@@ -510,6 +519,25 @@ impl Session {
         if let Some(v) = verdict {
             self.emit(Stage::Verified, None, None, Some(v.text().into()));
         }
+        // The text itself must have arrived whole (an IME can rewrite it).
+        if let Some((before, text)) = typed {
+            let after = self.uia.text(field.as_ref());
+            if typing::landed(before.as_deref(), after.as_deref(), &text) == Some(false) {
+                let tail: String = {
+                    let a = after.unwrap_or_default();
+                    let n = a.chars().count();
+                    a.chars().skip(n.saturating_sub(text.chars().count() + 10)).collect()
+                };
+                return Err(Fail::Error(format!(
+                    "chữ gõ ra không khớp. Mong muốn \"{text}\", ô đang có \"...{tail}\"{}",
+                    if self.ime {
+                        " (bộ gõ tiếng Việt đang chạy, có thể nó đã sửa chữ)"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+        }
         Ok(Report { verdict, note })
     }
 
@@ -517,7 +545,7 @@ impl Session {
     fn type_text(&mut self, text: &str) -> Result<String, Fail> {
         input::modifier_guard()?;
         let window = focus::foreground();
-        if typing::method(text.chars().count(), false) == Method::Paste {
+        if typing::method(text, false, self.ime) == Method::Paste {
             halt_check()?;
             self.effect = true;
             if clipboard::paste(text)? {

@@ -9,13 +9,13 @@
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationValuePattern,
-    TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_TabItemControlTypeId, UIA_ValuePatternId,
-    UIA_WindowControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_TabItemControlTypeId,
+    UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, IsWindowVisible};
 use windows::core::{BOOL, BSTR};
@@ -255,6 +255,33 @@ impl Uia {
             return None;
         }
         Self::value_of(self.live(e).ok()?)
+    }
+
+    /// The text of `#N`, or of the focused element: its value, else its
+    /// document text (TextPattern, first 20 000 characters). None for a
+    /// password field or when neither is readable.
+    pub fn text(&self, field: Option<&Element>) -> Option<String> {
+        // SAFETY: reads on a live element; never a password field.
+        unsafe {
+            let e = match field {
+                Some(f) if f.password => return None,
+                Some(f) => self.live(f).ok()?.clone(),
+                None => {
+                    let f = self.uia.GetFocusedElement().ok()?;
+                    if f.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                        return None;
+                    }
+                    f
+                }
+            };
+            if let Some(v) = Self::value_of(&e) {
+                return Some(v);
+            }
+            let t = e
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            t.DocumentRange().ok()?.GetText(20_000).ok().map(|s| s.to_string())
+        }
     }
 
     /// The state compared before and after an action (design 4.6). `field`

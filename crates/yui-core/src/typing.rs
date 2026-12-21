@@ -1,13 +1,19 @@
 //! How text is typed (design 6.2). Each character goes out as its own
 //! `SendInput` call of KEYEVENTF_UNICODE records (a surrogate pair stays in
-//! one call), so Vietnamese with diacritics arrives exactly whatever the IME
-//! (Unikey, EVKey) is doing. Pacing comes from Freefall's measurements on
+//! one call). Pacing comes from Freefall's measurements on
 //! Windows 11 Notepad: one burst dropped and repeated characters, one
 //! character per call with about 15 ms between was exact in 30 of 30 runs.
 //!
 //! On top of that: a slightly longer pause at word boundaries, a longer gap
 //! when the target window answers slowly, and a focus check every
 //! [`CHECK_EVERY`] characters.
+//!
+//! A Vietnamese IME (UniKey, EVKey, OpenKey) running in the background
+//! rewrites KEYEVENTF_UNICODE characters that follow a letter: on a real
+//! machine with UniKey on, "gõ" arrived as "go", a space vanished and an
+//! emoji lost half its surrogate pair, with plain SendInput as well as with
+//! Yui. So non-ASCII text goes through the clipboard while such an IME runs,
+//! and every typed line is checked against the text expected ([`landed`]).
 
 /// The pause between characters.
 pub const BASE_GAP_MS: u64 = 15;
@@ -77,14 +83,41 @@ pub enum Method {
     Keys,
 }
 
-pub fn method(chars: usize, settable: bool) -> Method {
+/// How to type `text`. `settable`: the target field takes SetValue.
+/// `ime`: a Vietnamese IME is running (it would rewrite non-ASCII keys).
+pub fn method(text: &str, settable: bool, ime: bool) -> Method {
     if settable {
         Method::SetValue
-    } else if chars > PASTE_ABOVE_CHARS {
+    } else if text.chars().count() > PASTE_ABOVE_CHARS || (ime && !text.is_ascii()) {
         Method::Paste
     } else {
         Method::Keys
     }
+}
+
+/// Executables of Vietnamese IMEs that rewrite injected keys.
+pub const VIETNAMESE_IMES: [&str; 8] = [
+    "unikeynt.exe",
+    "unikey.exe",
+    "evkey64.exe",
+    "evkey32.exe",
+    "evkey.exe",
+    "openkey64.exe",
+    "openkey.exe",
+    "gotiengviet.exe",
+];
+
+pub fn is_vietnamese_ime(exe: &str) -> bool {
+    VIETNAMESE_IMES.contains(&exe.to_ascii_lowercase().as_str())
+}
+
+/// Did `text` arrive whole? Compares the field before and after typing:
+/// the text must appear more times after than before. `None` when the
+/// field cannot be read (then only the generic change check applies).
+pub fn landed(before: Option<&str>, after: Option<&str>, text: &str) -> Option<bool> {
+    let after = after?;
+    let before_n = before.map_or(0, |b| b.matches(text).count());
+    Some(after.matches(text).count() > before_n)
 }
 
 #[cfg(test)]
@@ -128,8 +161,28 @@ mod tests {
 
     #[test]
     fn methods() {
-        assert_eq!(method(10, true), Method::SetValue);
-        assert_eq!(method(10, false), Method::Keys);
-        assert_eq!(method(PASTE_ABOVE_CHARS + 1, false), Method::Paste);
+        assert_eq!(method("gõ", true, true), Method::SetValue);
+        assert_eq!(method("gõ", false, false), Method::Keys);
+        assert_eq!(method("gõ", false, true), Method::Paste, "an IME would rewrite it");
+        assert_eq!(method("go", false, true), Method::Keys, "ASCII is safe");
+        assert_eq!(method(&"x".repeat(PASTE_ABOVE_CHARS + 1), false, false), Method::Paste);
+    }
+
+    #[test]
+    fn landed_checks_the_text_arrived_whole() {
+        assert_eq!(landed(Some("ab"), Some("ab Xin chào"), "Xin chào"), Some(true));
+        assert_eq!(landed(Some(""), Some("Xin chao"), "Xin chào"), Some(false));
+        assert_eq!(landed(Some(""), Some("go x"), "gõ 🎉"), Some(false));
+        assert_eq!(landed(None, None, "x"), None, "unreadable field: unknown");
+        // The text was already there and nothing new arrived.
+        assert_eq!(landed(Some("abc"), Some("abc"), "abc"), Some(false));
+        assert_eq!(landed(Some("abc"), Some("abcabc"), "abc"), Some(true));
+    }
+
+    #[test]
+    fn ime_names() {
+        assert!(is_vietnamese_ime("UniKeyNT.exe"));
+        assert!(is_vietnamese_ime("EVKey64.exe"));
+        assert!(!is_vietnamese_ime("notepad.exe"));
     }
 }
