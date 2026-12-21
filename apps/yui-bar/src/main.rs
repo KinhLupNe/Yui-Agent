@@ -640,6 +640,11 @@ fn start_ears(app: AppHandle) {
             }
             let code = child.wait().ok().and_then(|c| c.code());
             *bar.ears.lock().unwrap() = None;
+            // A Live yui.exe that died while working never said "W 0":
+            // the bar must not stay stuck on "working" (and unfocusable).
+            if live {
+                ear_line(&app, "W 0");
+            }
             if live && code == Some(5) {
                 // Live is not available: the hotkey-and-transcribe mode.
                 bar.live_failed.store(true, Ordering::SeqCst);
