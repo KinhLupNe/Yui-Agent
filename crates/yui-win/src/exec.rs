@@ -1,0 +1,558 @@
+//! Runs parsed lines on the real machine, one after another (design 5.1):
+//! one failed line cancels the rest, and every way out (error, user
+//! takeover, Esc twice, Ctrl+C, panic) goes through `input::cleanup`.
+//!
+//! For each line: the pointer starts flying at once; the Frame Fence checks
+//! (design 4.5) run while it flies; the action happens only when the pointer
+//! has landed and the checks passed; then the result is verified (4.6).
+
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::TRUE;
+use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::core::BOOL;
+
+use crate::clipboard;
+use crate::desktop;
+use crate::focus::{self, Win};
+use crate::hook;
+use crate::input;
+use crate::mover::{self, FlyError};
+use crate::overlay;
+use crate::state::{self, Control, Halt};
+use crate::uia::{self, Uia};
+use yui_core::command::{Button, Command, Line, Target};
+use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE};
+use yui_core::log::{Event, Log, Space, Stage};
+use yui_core::motion::Speed;
+use yui_core::table::{self, Element};
+use yui_core::typing::{self, Method};
+use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
+
+/// Once per process: DPI awareness, COM on this thread, the user-takeover
+/// hooks, the pointer layer, and the guards that let go of everything on
+/// Ctrl+C or a panic.
+pub fn init() -> Result<(), String> {
+    desktop::init_dpi();
+    uia::init_com()?;
+    install_guards();
+    hook::start()?;
+    overlay::start()?;
+    Ok(())
+}
+
+unsafe extern "system" fn on_ctrl(_ctrl: u32) -> BOOL {
+    state::stop();
+    input::cleanup(true);
+    TRUE
+}
+
+fn install_guards() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        state::stop();
+        input::cleanup(true);
+        overlay::show(false);
+        previous(info);
+    }));
+    // SAFETY: registers a handler that only touches atomics and SendInput.
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(on_ctrl), true);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub speed: Speed,
+    pub verify: bool,
+    /// `X,Y` are physical pixels of the monitor (1:1) instead of the
+    /// 1280-px image the model will see.
+    pub native_frame: bool,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Done,
+    /// The user took over at line index `index`. `redo` is true when that
+    /// line had not changed anything yet (so it can run again).
+    Paused {
+        index: usize,
+        redo: bool,
+    },
+    /// Esc twice or Ctrl+C.
+    Stopped {
+        index: usize,
+    },
+    /// The line failed; the rest were cancelled.
+    Failed {
+        index: usize,
+        error: String,
+    },
+}
+
+/// What one line reports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub verdict: Option<Verdict>,
+    pub note: Option<String>,
+}
+
+enum Fail {
+    Halt(Halt),
+    Error(String),
+}
+
+impl From<String> for Fail {
+    fn from(e: String) -> Fail {
+        Fail::Error(e)
+    }
+}
+
+impl From<FlyError> for Fail {
+    fn from(e: FlyError) -> Fail {
+        match e {
+            FlyError::Halted(h) => Fail::Halt(h),
+            FlyError::Failed(s) => Fail::Error(s),
+        }
+    }
+}
+
+fn halt_check() -> Result<(), Fail> {
+    match state::halted() {
+        Some(h) => Err(Fail::Halt(h)),
+        None => Ok(()),
+    }
+}
+
+/// Sleep, but wake within a few milliseconds of a takeover.
+fn sleep_checked(ms: u64) -> Result<(), Fail> {
+    let end = Instant::now() + Duration::from_millis(ms);
+    loop {
+        halt_check()?;
+        let now = Instant::now();
+        if now >= end {
+            return Ok(());
+        }
+        std::thread::sleep((end - now).min(Duration::from_millis(4)));
+    }
+}
+
+pub struct Session {
+    pub desk: Desktop,
+    pub frame: Frame,
+    pub target: Win,
+    pub table: Vec<Element>,
+    uia: Uia,
+    opts: Options,
+    log: Log,
+    run_id: String,
+    t0: Instant,
+    line_no: usize,
+    cmd_text: String,
+    /// The current line already clicked, pressed or typed something.
+    effect: bool,
+}
+
+impl Session {
+    /// A session on window `target`: checks Yui can reach it, picks the
+    /// frame (the monitor the window is on) and reads the `#N` table.
+    pub fn new(target: Win, opts: Options, log: Log) -> Result<Session, String> {
+        focus::check_access(target)?;
+        let desk = desktop::desktop();
+        let r = focus::window_rect(target);
+        let (cx, cy) = r.center();
+        let monitor = desk.nearest(cx, cy).ok_or("không tìm thấy màn hình nào")?.rect;
+        let frame = if opts.native_frame {
+            Frame::native(monitor)
+        } else {
+            Frame::scaled(monitor, IMAGE_LONG_SIDE)
+        };
+        let mut uia = Uia::new()?;
+        let table = uia.table(target, &desk)?;
+        let run_id = format!(
+            "{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        Ok(Session {
+            desk,
+            frame,
+            target,
+            table,
+            uia,
+            opts,
+            log,
+            run_id,
+            t0: Instant::now(),
+            line_no: 0,
+            cmd_text: String::new(),
+            effect: false,
+        })
+    }
+
+    /// The table as the model reads it.
+    pub fn table_lines(&self) -> Vec<String> {
+        self.table.iter().map(|e| table::format_line(e, &self.frame)).collect()
+    }
+
+    fn emit(&mut self, stage: Stage, at: Option<(f64, f64)>, space: Option<Space>, detail: Option<String>) {
+        let e = Event {
+            t_ms: self.t0.elapsed().as_secs_f64() * 1000.0,
+            run: self.run_id.clone(),
+            line: self.line_no,
+            cmd: self.cmd_text.clone(),
+            stage,
+            at,
+            space,
+            detail,
+        };
+        self.log.emit(&e);
+    }
+
+    /// Run `lines` from index `from`. `report` hears about each finished line.
+    pub fn run(&mut self, lines: &[Line], from: usize, report: &mut dyn FnMut(&Line, &Report)) -> Outcome {
+        if state::control() == Control::Stopped {
+            return Outcome::Stopped { index: from };
+        }
+        if let Err(e) = focus::focus(self.target) {
+            return Outcome::Failed { index: from, error: e };
+        }
+        state::set_control(Control::Driving);
+        overlay::show(true);
+        let mut outcome = Outcome::Done;
+        for (i, line) in lines.iter().enumerate().skip(from) {
+            self.line_no = line.number;
+            self.cmd_text = line.source.clone();
+            self.effect = false;
+            self.emit(Stage::Received, None, None, None);
+            match self.line(&line.command) {
+                Ok(r) => report(line, &r),
+                Err(Fail::Halt(Halt::Paused)) => {
+                    let released = input::cleanup(true);
+                    self.emit(
+                        Stage::Interrupted,
+                        None,
+                        None,
+                        Some(format!("tạm dừng; nhả: {released:?}")),
+                    );
+                    outcome = Outcome::Paused {
+                        index: i,
+                        redo: !self.effect,
+                    };
+                    break;
+                }
+                Err(Fail::Halt(Halt::Stopped)) => {
+                    let released = input::cleanup(true);
+                    self.emit(
+                        Stage::Interrupted,
+                        None,
+                        None,
+                        Some(format!("dừng hẳn; nhả: {released:?}")),
+                    );
+                    outcome = Outcome::Stopped { index: i };
+                    break;
+                }
+                Err(Fail::Error(e)) => {
+                    let released = input::cleanup(false);
+                    self.emit(Stage::Error, None, None, Some(format!("{e}; nhả: {released:?}")));
+                    outcome = Outcome::Failed { index: i, error: e };
+                    break;
+                }
+            }
+        }
+        overlay::show(false);
+        // A pause or stop stays set for the caller to read; otherwise idle.
+        if state::control() == Control::Driving {
+            state::set_control(Control::Idle);
+        }
+        outcome
+    }
+
+    /// Let a paused session drive again (the user said so).
+    pub fn resume(&mut self) {
+        if state::control() == Control::Paused {
+            state::set_control(Control::Idle);
+        }
+    }
+
+    fn element(&self, n: u32) -> Result<Element, String> {
+        self.table
+            .iter()
+            .find(|e| e.id == n)
+            .cloned()
+            .ok_or_else(|| format!("không có #{n} trong bảng (bảng có {} phần tử)", self.table.len()))
+    }
+
+    /// Where a target is, in physical pixels, and the element if it is one.
+    fn resolve(&self, t: Target) -> Result<((i32, i32), Option<Element>), String> {
+        let (p, e) = match t {
+            Target::Element(n) => {
+                let e = self.element(n)?;
+                (e.rect.center(), Some(e))
+            }
+            Target::Image { x, y } => (self.frame.to_physical(x, y)?, None),
+            Target::Relative { dx, dy } => {
+                let (cx, cy) = desktop::cursor();
+                ((cx as f64 + dx as f64, cy as f64 + dy as f64), None)
+            }
+        };
+        if !self.desk.on_screen(p.0, p.1) {
+            return Err(format!("{t} ở {:.0},{:.0} nằm ngoài mọi màn hình", p.0, p.1));
+        }
+        Ok(((p.0.round() as i32, p.1.round() as i32), e))
+    }
+
+    /// The Frame Fence (design 4.5), checked before every action.
+    fn fence(&self, element: Option<&Element>) -> Result<(), String> {
+        if desktop::desktop() != self.desk {
+            return Err("màn hình vừa đổi bố cục, độ phân giải hoặc scale".into());
+        }
+        let fg = focus::foreground();
+        if fg != self.target && focus::pid_of(fg) != focus::pid_of(self.target) {
+            return Err(format!("cửa sổ đang focus đã đổi sang \"{}\"", focus::title(fg)));
+        }
+        if fg != self.target {
+            focus::check_access(fg)?;
+        }
+        if let Some(e) = element {
+            table::check_stale(e, &self.uia.recheck(e)?)?;
+        }
+        Ok(())
+    }
+
+    /// Fly to a target with the fence checked during the flight.
+    fn fly_to(&mut self, t: Target, speed: Speed) -> Result<((i32, i32), Option<Element>), Fail> {
+        halt_check()?;
+        let (to, e) = self.resolve(t)?;
+        let job = mover::launch(&self.desk, to, speed);
+        self.emit(
+            Stage::FlightStart,
+            Some((to.0 as f64, to.1 as f64)),
+            Some(Space::Physical),
+            Some(format!("{:.0} ms", job.flight.duration_ms)),
+        );
+        let fenced = self.fence(e.as_ref());
+        job.wait()?;
+        let at = mover::settle(&self.desk, to)?;
+        self.emit(
+            Stage::Arrived,
+            Some((at.0 as f64, at.1 as f64)),
+            Some(Space::Physical),
+            None,
+        );
+        fenced?;
+        Ok((at, e))
+    }
+
+    fn click_here(&mut self, button: Button, double: bool) -> Result<(), Fail> {
+        input::modifier_guard()?;
+        let at = desktop::cursor();
+        for k in 0..if double { 2 } else { 1 } {
+            if k > 0 {
+                sleep_checked(70)?;
+            }
+            halt_check()?;
+            self.effect = true;
+            input::button(button, true, at)?;
+            std::thread::sleep(Duration::from_millis(35));
+            input::button(button, false, at)?;
+            overlay::clicked();
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, cmd: &Command) -> Result<Report, Fail> {
+        let speed = self.opts.speed;
+        let mut field: Option<Element> = None;
+        let mut expect = Expect::AnyChange;
+        // The baseline is taken just before the first effect.
+        let mut verifier: Option<Verifier> = None;
+        let verify = self.opts.verify && cmd.has_effect();
+        let mut baseline = |s: &mut Session, field: Option<&Element>, expect: Expect| {
+            if verify {
+                let fp = s.uia.fingerprint(s.target, field);
+                // A field that shows no value (a rich text document) is
+                // checked by any change instead (title, tree, focus).
+                let expect = if expect == Expect::ValueChange && fp.focus_value.is_none() {
+                    Expect::AnyChange
+                } else {
+                    expect
+                };
+                verifier = Some(Verifier::new(fp, expect));
+            }
+        };
+        let mut note = None;
+        match cmd {
+            Command::Click { target, button, double } => {
+                if let Some(t) = target {
+                    self.fly_to(*t, speed)?;
+                } else {
+                    self.fence(None)?;
+                }
+                baseline(self, None, expect);
+                self.click_here(*button, *double)?;
+            }
+            Command::Move { target } => {
+                self.fly_to(*target, speed)?;
+            }
+            Command::Down { button } => {
+                self.fence(None)?;
+                input::modifier_guard()?;
+                self.effect = true;
+                input::button(*button, true, desktop::cursor())?;
+            }
+            Command::Up { button } => {
+                baseline(self, None, expect);
+                self.effect = true;
+                input::button(*button, false, desktop::cursor())?;
+            }
+            Command::Drag { from, to } => {
+                self.fly_to(*from, speed)?;
+                let (dest, _) = self.resolve(*to)?;
+                if let Some(clip) = focus::clip_rect()
+                    && !clip.contains(dest.0 as f64, dest.1 as f64)
+                {
+                    return Err(Fail::Error(
+                        "đích kéo thả nằm ngoài vùng chuột bị giam (ClipCursor)".into(),
+                    ));
+                }
+                if focus::mouse_captured() {
+                    return Err(Fail::Error(
+                        "một cửa sổ đang giữ chuột (mouse capture), không kéo thả".into(),
+                    ));
+                }
+                input::modifier_guard()?;
+                baseline(self, None, expect);
+                self.effect = true;
+                input::button(Button::Left, true, desktop::cursor())?;
+                sleep_checked(60)?;
+                // Dragging flies no faster than the balanced speed.
+                let drag_speed = if speed == Speed::Fast { Speed::Balanced } else { speed };
+                self.fly_to(*to, drag_speed)?;
+                sleep_checked(60)?;
+                input::button(Button::Left, false, desktop::cursor())?;
+                overlay::clicked();
+            }
+            Command::Scroll { target, notches } => {
+                if let Some(t) = target {
+                    self.fly_to(*t, speed)?;
+                } else {
+                    self.fence(None)?;
+                }
+                baseline(self, None, expect);
+                for k in 0..notches.unsigned_abs() {
+                    if k > 0 {
+                        sleep_checked(40)?;
+                    }
+                    halt_check()?;
+                    self.effect = true;
+                    input::wheel_notch(*notches > 0)?;
+                }
+            }
+            Command::Type { target, text } => {
+                expect = Expect::ValueChange;
+                let chars = text.chars().count();
+                if let Some(n) = target {
+                    let (_, e) = self.fly_to(Target::Element(*n), speed)?;
+                    let e = e.expect("element target");
+                    if e.password {
+                        return Err(Fail::Error(format!("#{n} là ô mật khẩu, Yui không gõ vào đó")));
+                    }
+                    if typing::method(chars, self.uia.settable(&e)) == Method::SetValue {
+                        baseline(self, Some(&e), expect);
+                        halt_check()?;
+                        self.effect = true;
+                        self.uia.set_value(&e, text)?;
+                        note = Some("SetValue".into());
+                        field = Some(e);
+                    } else {
+                        // Click to put the caret in the field, then type.
+                        self.click_here(Button::Left, false)?;
+                        sleep_checked(60)?;
+                        baseline(self, Some(&e), expect);
+                        note = Some(self.type_text(text)?);
+                        field = Some(e);
+                    }
+                } else {
+                    self.fence(None)?;
+                    baseline(self, None, expect);
+                    note = Some(self.type_text(text)?);
+                }
+            }
+            Command::Press { chord } => {
+                self.fence(None)?;
+                input::modifier_guard()?;
+                baseline(self, None, expect);
+                self.effect = true;
+                let vks = chord.vks();
+                for vk in &vks {
+                    halt_check()?;
+                    input::key(*vk, true)?;
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+                for vk in vks.iter().rev() {
+                    input::key(*vk, false)?;
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+            }
+            Command::Wait { ms } => {
+                sleep_checked(*ms as u64)?;
+            }
+        }
+        self.emit(Stage::Acted, None, None, note.clone());
+        let verdict = match verifier {
+            Some(v) => Some(self.verify(v, field.as_ref())?),
+            None => None,
+        };
+        if let Some(v) = verdict {
+            self.emit(Stage::Verified, None, None, Some(v.text().into()));
+        }
+        Ok(Report { verdict, note })
+    }
+
+    /// Type one line of text at the caret (design 6.2).
+    fn type_text(&mut self, text: &str) -> Result<String, Fail> {
+        input::modifier_guard()?;
+        let window = focus::foreground();
+        if typing::method(text.chars().count(), false) == Method::Paste {
+            halt_check()?;
+            self.effect = true;
+            if clipboard::paste(text)? {
+                return Ok("dán qua clipboard".into());
+            }
+        }
+        let mut latency = focus::latency_ms(window);
+        for step in typing::plan(text) {
+            if step.check {
+                if focus::foreground() != window {
+                    return Err(Fail::Error("cửa sổ đích mất focus giữa lúc gõ, đã dừng".into()));
+                }
+                input::modifier_guard()?;
+                latency = focus::latency_ms(window);
+            }
+            sleep_checked(typing::paced_gap(step.gap_ms, latency))?;
+            self.effect = true;
+            input::unicode(&step.units)?;
+        }
+        Ok(format!("gõ từng ký tự, cửa sổ phản hồi {latency} ms"))
+    }
+
+    /// Look again on the schedule until changed and stable, or give up.
+    fn verify(&mut self, mut v: Verifier, field: Option<&Element>) -> Result<Verdict, Fail> {
+        let acted = Instant::now();
+        for t in SCHEDULE_MS {
+            let due = acted + Duration::from_millis(t);
+            let now = Instant::now();
+            if due > now {
+                sleep_checked((due - now).as_millis() as u64)?;
+            }
+            if let Some(verdict) = v.observe(self.uia.fingerprint(self.target, field)) {
+                return Ok(verdict);
+            }
+        }
+        Ok(Verdict::Unsure)
+    }
+}

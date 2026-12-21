@@ -1,0 +1,17 @@
+[package]
+name = "yui-cli"
+description = "Command line for Yui phase 1: yui run, yui table, yui do"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "yui"
+path = "src/main.rs"
+
+[dependencies]
+yui-core.workspace = true
+yui-win.workspace = true
+serde_json.workspace = true
