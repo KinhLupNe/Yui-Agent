@@ -120,6 +120,16 @@ pub fn media_res() -> Option<String> {
     (!v.is_empty() && v != "none").then(|| v.to_string())
 }
 
+/// What the model answers in: "AUDIO" (Live 1's documented mode; Yui shows
+/// the transcript and plays nothing) or "TEXT" (YUI_LIVE_OUTPUT=TEXT, if
+/// the model accepts it).
+pub fn output_modality() -> String {
+    match std::env::var("YUI_LIVE_OUTPUT").map(|v| v.trim().to_uppercase()) {
+        Ok(v) if v == "TEXT" => "TEXT".into(),
+        _ => "AUDIO".into(),
+    }
+}
+
 pub fn setup(model: &str, langs: &[String], resume: Option<&str>) -> Value {
     setup_with(model, langs, resume, media_res().as_deref())
 }
@@ -131,7 +141,7 @@ pub fn setup_with(model: &str, langs: &[String], resume: Option<&str>, media: Op
             "generationConfig": {
                 // Live 1 answers in audio only; Yui shows its words as text
                 // (outputAudioTranscription) and does not play the audio.
-                "responseModalities": ["AUDIO"],
+                "responseModalities": [output_modality()],
                 "speechConfig": { "languageCode": langs.first().cloned().unwrap_or_else(|| "vi-VN".into()) },
             },
             "systemInstruction": { "parts": [{ "text": LIVE_SYSTEM }] },
