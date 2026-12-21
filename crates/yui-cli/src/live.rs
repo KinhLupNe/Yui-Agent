@@ -58,8 +58,13 @@ const CHUNK: usize = 1600;
 /// every 3 s, and only when the screen changed (design 8.4).
 const FRAME_ACTIVE: Duration = Duration::from_millis(1000);
 const FRAME_IDLE: Duration = Duration::from_millis(3000);
-/// For this long after an act, frames go at the active pace.
-const AFTER_ACT: Duration = Duration::from_secs(2);
+/// "Busy" (active pace): the user spoke in the last second, a tool ran in
+/// the last 4 s, or the planner has work (design 8.4, after Freefall).
+const AFTER_SPEECH: Duration = Duration::from_secs(1);
+const AFTER_ACT: Duration = Duration::from_secs(4);
+/// With nothing changing, the newest frame is sent again this often so
+/// the server does not close the session as idle.
+const FRAME_KEEPALIVE: Duration = Duration::from_secs(45);
 /// Frames sent to the model: long side in pixels, JPEG quality.
 const FRAME_LONG: usize = 768;
 const FRAME_QUALITY: u8 = 70;
@@ -857,6 +862,7 @@ pub fn main(args: &Args) -> ExitCode {
     let mut ring: Option<Arc<Ring<Arc<Rgb>>>> = None;
     let mut last_frame_seq = 0u64;
     let mut last_frame = Instant::now() - FRAME_IDLE;
+    let mut last_speech = Instant::now() - AFTER_SPEECH;
 
     let mut last_level = Instant::now();
     let mut vout = Vec::new();
@@ -1038,9 +1044,14 @@ pub fn main(args: &Args) -> ExitCode {
                 && let Some(r) = &ring
                 && let Some(k) = r.latest()
             {
-                let active = speaking || working || last_act.elapsed() < AFTER_ACT;
+                let active =
+                    speaking || last_speech.elapsed() < AFTER_SPEECH || working || last_act.elapsed() < AFTER_ACT;
                 let pace = if active { FRAME_ACTIVE } else { FRAME_IDLE };
-                if k.seq != last_frame_seq && last_frame.elapsed() >= pace && (hearing || working) {
+                let changed = k.seq != last_frame_seq && last_frame.elapsed() >= pace;
+                let keepalive = last_frame.elapsed() >= FRAME_KEEPALIVE;
+                // A frame held for the approval pill is not sent.
+                let held = state::confirm() == state::Confirm::Waiting;
+                if (changed || keepalive) && !held && (hearing || working) {
                     last_frame_seq = k.seq;
                     last_frame = Instant::now();
                     if let Some(j) = frame_jpeg(&k.frame)
@@ -1070,6 +1081,9 @@ pub fn main(args: &Args) -> ExitCode {
                         match o {
                             VadOut::Start(pre) => {
                                 speaking = true;
+                                // Waiting out the idle pace: the frame goes now.
+                                last_frame = Instant::now() - FRAME_IDLE;
+                                last_speech = Instant::now();
                                 since = Instant::now();
                                 // Barge-in: the tool stops before its next line.
                                 if busy.is_some() {
@@ -1086,6 +1100,7 @@ pub fn main(args: &Args) -> ExitCode {
                             }
                             VadOut::Audio(a) => {
                                 if speaking {
+                                    last_speech = Instant::now();
                                     outbuf.extend_from_slice(&a);
                                 }
                             }
