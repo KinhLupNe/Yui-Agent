@@ -260,6 +260,10 @@ mod socket {
         }
 
         fn take(&mut self, text: &str, out: &mut Vec<LiveEvent>) {
+            // YUI_STT_DEBUG=1: every server message on stderr (they hold no key).
+            if std::env::var_os("YUI_STT_DEBUG").is_some() {
+                eprintln!("[live] {text}");
+            }
             for e in parse(text) {
                 if e == LiveEvent::Ready {
                     self.ready = true;

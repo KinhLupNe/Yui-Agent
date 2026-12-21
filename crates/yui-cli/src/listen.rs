@@ -234,7 +234,7 @@ fn read_wav(path: &str) -> Result<Vec<i16>, String> {
             fmt_ok = true;
         }
         if id == b"data" && fmt_ok {
-            return Ok(body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect());
+            return Ok(body.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect());
         }
         i += 8 + len + (len & 1);
     }
