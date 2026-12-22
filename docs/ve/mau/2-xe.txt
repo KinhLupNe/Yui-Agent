@@ -1,0 +1,21 @@
+// chiếc xe đạp cổ điển màu đỏ, giỏ hoa xinh xắn, nắng sớm
+paper #F8F4EC
+path "nền/trời" "M 100 80 C 300 40 700 40 900 80 C 900 350 900 500 900 520 C 700 520 300 520 100 520 Z" wash #EBF0E4 alpha 0.7
+path "nền/đất" "M 100 520 C 300 512 700 516 900 520 C 900 560 500 560 100 560 Z" wash #D2C29D alpha 0.85
+path "xe/bóng" "M 280 526 C 380 514 620 514 720 526 C 620 538 380 538 280 526 Z" fill #5A4838 alpha 0.35 soft 8
+path "xe/vành sau" "M 350 320 A 100 100 0 1 0 350 520 A 100 100 0 1 0 350 320" ink #3A2A1A 2 edge #C8B8A0 7
+path "xe/vành trước" "M 650 320 A 100 100 0 1 0 650 520 A 100 100 0 1 0 650 320" ink #3A2A1A 2 edge #C8B8A0 7
+path "xe/nan hoa sau" "M 350 420 L 350 320 M 350 420 L 450 420 M 350 420 L 350 520 M 350 420 L 250 420 M 350 420 L 420 350 M 350 420 L 280 490" ink #A09080 1.5 alpha 0.7
+path "xe/nan hoa trước" "M 650 420 L 650 320 M 650 420 L 750 420 M 650 420 L 650 520 M 650 420 L 550 420 M 650 420 L 720 350 M 650 420 L 580 490" ink #A09080 1.5 alpha 0.7
+path "xe/khung sườn" "M 350 420 L 500 420 L 470 300 L 350 420 M 500 420 L 630 270 L 650 420 M 470 300 L 630 270 M 630 270 L 650 250" ink #C84B31 8 edge #4A3525 3
+body "xe/yên" "456,300,16 480,296,14" fill #5A3825 #3A2012 40 round ink #2A1A0F 3
+body "xe/giỏ" "640,260,20 665,265,22 655,300,18" fill #C8A064 #9A703C 40 round ink #5A3A1E 3
+many "xe/hoa" "petal" along "M 635 250 C 645 240 665 240 675 250" count 7 size 22 14 turn -20 20 rows 2 gap 8 vary 0.3 fill #E87A5D #D94F36 0
+path "xe/đùi đĩa" "M 500 420 L 515 440" ink #3A2A1A 6 edge #8A7A6A 2
+path "xe/bàn đạp" "M 515 440 L 500 445" ink #2A1A0F 7 brush marker edge #5A4A3A 2
+many "nền/cỏ" "blade" along "M 180 524 C 320 518 680 518 820 524" count 16 size 48 32 turn -90 -85 vary 0.6 fill #788C52 #526B32 0
+=== nhìn lại
+// thiếu tay lái/ghi đông, thiếu dây xích kết nối đùi đĩa với bánh sau
+path "xe/tay lái" "M 670 140 C 685 125 710 115 745 125 C 770 135 785 155 785 155" ink #3A2A1A 9 brush ink edge #8A7A6A 3
+path "xe/xích" "M 500 391 L 273.1 391" ink #2A1A0F 2.5 brush ink alpha 0.7
+path "xe/tay nắm" "M 670 138 L 658 134 M 785 155 L 797 160" ink #382414 10 brush marker

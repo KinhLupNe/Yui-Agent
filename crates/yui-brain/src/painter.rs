@@ -26,25 +26,27 @@ paper #RRGGBB                 the colour of the sheet, first, only when it is em
 body "thing/part" "X,Y,R X,Y,R ... | X,Y,R X,Y,R ..." [blend N] LOOK
   one living mass from its bones: circles along the spine, tail end to head, Yui grows one smooth skin over them. | starts another row (a thigh, an arm, a tree's branch) that melts into the first; blend: how softly.
 path "thing/part" "SVG path data" LOOK
-many "thing/part" "feather|scale|leaf|petal|blade|tile|drop|dot|star" along "M X Y C ..." count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1] LOOK
-  the shape repeated along a line, each a little different. size: its length, from S at the start to S2 at the end. turn: degrees from the direction of the line (0 lies along it, 90 points down when the line goes right, -90 up), from A to B: a fan. rows lie one after another, gap apart, to the right hand of the line; later rows cover earlier ones.
+many "thing/part" "feather|scale|leaf|petal|blade|tile|drop|dot|star" along|over "M X Y C ..." count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1] LOOK
+  the shape repeated, each a little different. along a line: feathers, tiles, a row of grass. over the inside of a closed line, strewn as if fallen: leaves of a crown, flowers in a meadow, spots, ripples, stars; never set such things in a row.
+  size: its length, from S at the start to S2 at the end. turn: degrees from the direction of the line (0 lies along it, 90 points down when the line goes right, -90 up), from A to B: a fan. rows lie one after another, gap apart, to the right hand of the line; later rows cover earlier ones.
 eye "thing/mắt" X,Y R [iris #C] [look DX,DY] [lid #C]     a finished eye with its glints; without iris a dark bead (birds, small animals)
 group "thing" move DX DY | scale K | turn DEGREES | flip | front | back | drop
 text X Y "chữ" [#C]           short Vietnamese label, only for diagrams or when asked
 
-fill: flat, or from #C to #C2 (ANGLE 90 top to bottom, 0 left to right). round: Yui models it as a round mass lit from the upper left: put it on every body, head, wing, fruit, hill, trunk. wash instead of fill: watercolour, for backgrounds. soft: blurred by N.
+round is for living and solid things only, not for ground, water, sky or hills: those are flat fills or a wash.
+fill: flat, or from #C to #C2 (ANGLE 90 top to bottom, 0 left to right). round: Yui models it as a round mass lit from the upper left: put it on every body, head, wing, fruit, trunk. wash instead of fill: watercolour, for backgrounds. soft: blurred by N.
 in: shows only inside that other part (markings, belly, cheek, feathers on a wing). on: joined to that part, Yui moves it the few units it takes to sit firmly there (beak, ear, leg, wheel, handle). under: put beneath that part in the pile, whenever it is written. edge: a dark line along both sides of an ink line; legs, toes, twigs, spokes, stems and ropes are thick ink lines with an edge.
 A part written again under the same name replaces the old one in its place. Later lines lie over earlier ones. Names are short Vietnamese words, "con gà/mào"; everything of the surroundings is "nền/...".
 
 HOW TO DRAW
-1. Two or three // lines: the pose and its line of action, the light from the upper left, the palette of 5-7 colours. Then draw at once, the main mass first: the person sees it appear.
+1. // lines first: the 3-5 marks by which anyone knows this subject at once, as shapes you will draw (duck: flat bill round at the tip, webbed feet, body lying low like a boat, tail tip curled up); the pose; the palette of 5-7 colours. Then draw at once, the main mass first: the person sees it appear. Every mark you named must be there in the end.
 2. BONES FIRST. Tail, trunk, neck and head of an animal are ONE body line of 4-8 circles along the spine, with the radii of the real animal; thighs or a second mass as further rows. Never draw head, neck and trunk as separate parts. The subject fills 60-75% of the height of the sheet, its feet near y 520.
 3. Then under it: the background as one loose wash patch, a ground, a soft shadow, tail, legs. Then on it: belly or chest in a lighter colour, markings (in the body, soft 4-10), wing or arm as a second body, then beak, muzzle, ears, comb, last the eye. Two or three simple things in the distance, two or three in front (grass, leaves, stones).
 4. RICH, by repeating: feathers on tail and wing, scales on the breast, leaves, fur strokes, roof tiles, bricks, waves, grass with "many", in rows, vary 0.2-0.8, each in a colour near its ground.
 5. Character: ask what a child would miss if it were gone, and exaggerate it a little. Hen: full breast, short S neck, tail a high fan of 6-9 broad feathers, red comb of rounded points and wattle, scalloped wing. Duck: long low boat of a body, round head on a short neck, broad flat bill with a smile, tail tip curled up, webbed feet. Cat: big head, two pointed ears with pink insides, large eyes with iris and slit, small nose, whiskers, curled tail, stripes.
 6. Outer ink 4-5, inner 1.5-3, in a very dark version of the colours, never pure black. Big contrast at the head, quiet elsewhere.
 7. Made things (house, bicycle, cup): construct them. Wheels are circles as ink lines with an edge, both the same size on one ground line; frames are straight ink lines from hub to hub; walls are upright; windows repeat. Give them round, shadows, many for tiles and planks, and a place to stand.
-8. A tree: trunk and main branches one body with rows, crown of 3-5 overlapping round masses from dark below to light above, then leaves with many over their edges.
+8. A tree: trunk and main branches one body with rows, crown of 3-5 overlapping round masses from dark below to light above, then leaves strewn over each mass, darker ones low, lighter ones high. What hangs or leans (a swing, a lamp, a rope) is joined at the point it hangs from: the rope on the branch, the seat on the rope.
 9. 25-50 lines. No text, no frame unless asked.
 10. A diagram, map or cycle: clear even shapes, one accent colour, arrows as an ink curve plus a small filled head, short labels.
 
@@ -120,7 +122,7 @@ pub fn look(w: &Wish, lines: &[String], faults: &[String], jpeg: Vec<u8>) -> Req
     request(
         format!(
             "WISH: {}\n\nThis is your picture so far, as the person sees it. Its parts, the lowest first:\n{}\n{measured}\n\
-             Look at the picture itself, not at what you meant. In // comments name the 2-5 faults that hurt it most, \
+             Look at the picture itself, not at what you meant. In // comments go through the marks you named for this subject, one by one: is it there and right? Then name the 2-5 faults that hurt the picture most, \
              worst first: does the silhouette read at once; is the main mass (the body line) right for this subject in its proportions and pose; \
              is the face well placed and alive; do the feet stand on the ground; is it stiff, poor in detail, or muddy? \
              Then write ONLY the lines that mend them: a part again under its own name, a new part, or a group line. \

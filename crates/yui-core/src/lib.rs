@@ -23,6 +23,7 @@ pub mod pic;
 pub mod place;
 pub mod refs;
 pub mod ruler;
+pub mod show;
 pub mod snap;
 pub mod stream;
 pub mod table;

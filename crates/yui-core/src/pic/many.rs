@@ -2,7 +2,7 @@
 //! scales, tiles, grass. The painter says what, along which line, how many;
 //! Yui turns, sizes and shades each one a little differently.
 
-use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg, Point};
+use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg, Point, Shape as _};
 
 use super::hash;
 
@@ -38,6 +38,8 @@ pub struct Many {
     /// A name of [`MOTIFS`], or curves of the painter's own.
     pub what: String,
     pub along: BezPath,
+    /// Strewn over the inside of that line, not set along it.
+    pub over: bool,
     pub count: usize,
     /// Length at the start of the line and at its end.
     pub size: (f64, f64),
@@ -82,6 +84,9 @@ impl Many {
             .iter()
             .filter(|e| !(own && matches!(e, kurbo::PathEl::ClosePath)))
             .collect();
+        if self.over {
+            return self.strewn(&motif, &open, seed);
+        }
         let segs: Vec<(PathSeg, f64)> = self.along.segments().map(|s| (s, s.arclen(0.1))).collect();
         let long: f64 = segs.iter().map(|s| s.1).sum();
         if long <= 0.0 {
@@ -146,16 +151,62 @@ impl Many {
     }
 }
 
+impl Many {
+    /// Over a place, the way leaves fall: apart from one another, but never
+    /// in rows. The higher ones first, so the nearer lie over them.
+    fn strewn(&self, motif: &BezPath, open: &BezPath, seed: u64) -> Vec<One> {
+        let b = self.along.bounding_box();
+        let mut at: Vec<Point> = Vec::new();
+        for i in 0..self.count * self.rows {
+            let mut best: Option<(f64, Point)> = None;
+            for k in 0..24 {
+                let h = |n: i64| hash(i as i64 * 64 + k, n, seed);
+                let p = Point::new(b.x0 + b.width() * h(1), b.y0 + b.height() * h(2));
+                if self.along.winding(p) == 0 {
+                    continue;
+                }
+                let d = at.iter().map(|q| q.distance(p)).fold(f64::MAX, f64::min);
+                // Sometimes the second best will do: that is what makes it loose.
+                let d = d * (0.55 + 0.45 * h(3));
+                if best.is_none_or(|(o, _)| d > o) {
+                    best = Some((d, p));
+                }
+            }
+            at.extend(best.map(|b| b.1));
+        }
+        at.sort_by(|a, b| a.y.total_cmp(&b.y));
+        at.into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let own = |k: i64| hash(i as i64, k, seed ^ 0xabcd) * 2.0 - 1.0;
+                let far = ((p.y - b.y0) / b.height().max(1.0)).clamp(0.0, 1.0);
+                let size = (self.size.0 + (self.size.1 - self.size.0) * far) * (1.0 + own(2) * 0.5 * self.vary);
+                let turn = self.turn.0 + (self.turn.1 - self.turn.0) * (own(3) + 1.0) / 2.0 + own(4) * 50.0 * self.vary;
+                let side = if self.mirrored { -1.0 } else { 1.0 };
+                let a = Affine::translate((p.x, p.y))
+                    * Affine::scale_non_uniform(side, 1.0)
+                    * Affine::rotate(turn.to_radians())
+                    * Affine::scale(size.max(0.5) / 100.0);
+                One {
+                    d: a * motif.clone(),
+                    line: a * open.clone(),
+                    light: own(5) * 0.16 * self.vary.max(0.15),
+                }
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::Shape;
 
     #[test]
     fn they_follow_the_line_and_none_is_like_another() {
         let mut m = Many {
             what: "leaf".into(),
             along: BezPath::from_svg("M 100 100 L 500 100").unwrap(),
+            over: false,
             count: 9,
             size: (40.0, 40.0),
             turn: (90.0, 90.0),
@@ -175,5 +226,20 @@ mod tests {
         let b: Vec<_> = m.each(3).iter().map(|o| o.d.bounding_box().center().x).collect();
         assert!((b[1] - b[0] - 50.0).abs() < 1.0);
         assert!(Many::motif("cục").is_err());
+        // Strewn: all inside, none on top of another.
+        m.along = BezPath::from_svg("M 100 100 L 500 100 L 500 300 L 100 300 Z").unwrap();
+        (m.over, m.count, m.rows, m.vary, m.turn) = (true, 24, 1, 0.5, (0.0, 0.0));
+        let v = m.each(3);
+        assert_eq!(v.len(), 24);
+        let at: Vec<Point> = v
+            .iter()
+            .filter_map(|o| o.d.segments().next().map(|s| s.start()))
+            .collect();
+        assert!(at.iter().all(|p| m.along.winding(*p) != 0));
+        let near = at
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| at[i + 1..].iter().map(move |b| a.distance(*b)));
+        assert!(near.fold(f64::MAX, f64::min) > 12.0);
     }
 }

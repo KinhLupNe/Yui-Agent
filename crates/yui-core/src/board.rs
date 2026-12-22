@@ -9,6 +9,7 @@
 use crate::art::{Canvas, Rgba};
 use crate::command::{Command, parse_line};
 use crate::draw::{self, Scene, Shape, Surface};
+use crate::show::Show;
 
 /// The board's size in units.
 pub const W: f64 = 1600.0;
@@ -30,6 +31,8 @@ pub struct Board {
     pub dirty: bool,
     /// The colour of the paper, when it is not the usual one.
     paper: Option<String>,
+    /// What Yui is still drawing.
+    show: Show,
     /// The board's own clock: every change moves it past the fades, so
     /// nothing is ever drawn half-faded.
     clock: f64,
@@ -51,6 +54,7 @@ impl Board {
             version: 0,
             dirty: false,
             paper: None,
+            show: Show::default(),
             clock: 0.0,
         }
     }
@@ -71,7 +75,13 @@ impl Board {
     /// edit. What it did (a new shape's `@id`, what was erased...).
     pub fn apply(&mut self, line: &str) -> Result<String, String> {
         let now = self.tick();
-        let r = match parse_line(line)? {
+        let line = parse_line(line)?;
+        let (new, edit) = match &line {
+            Command::Draw(Shape::Path(p)) => (Some(p.name.clone()), false),
+            Command::Draw(_) => (None, false),
+            _ => (None, true),
+        };
+        let r = match line {
             Command::Draw(s) => self.add(s, now).map(|id| format!("@{id}")),
             Command::Erase { id } => self.scene.erase(id, now).map(|_| format!("đã xoá @{id}")),
             Command::Clear => {
@@ -85,8 +95,63 @@ impl Board {
             Command::Edit(e) => self.scene.edit(&e, now),
             other => Err(format!("bảng vẽ không nhận \"{}\"", other.verb())),
         }?;
+        // Pictures of parts that are not what they were.
+        if edit {
+            self.show.forget(None);
+        } else if let Some(name) = new {
+            let is = |n: &Option<String>| n.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+            let old: Vec<u32> = self
+                .scene
+                .shapes()
+                .iter()
+                .filter(|p| matches!(&p.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(&name) || is(&q.within) || is(&q.on)))
+                .map(|p| p.id)
+                .collect();
+            self.show.forget(Some(&old));
+        }
         self.changed();
         Ok(r)
+    }
+
+    /// The same for a line of Yui's: a part of a picture is drawn before
+    /// the person's eyes ([`Board::render_at`]) instead of being there.
+    pub fn draw_shown(&mut self, line: &str) -> Result<String, String> {
+        let r = self.apply(line)?;
+        let id = r.strip_prefix('@').and_then(|n| n.parse::<u32>().ok());
+        if let Some(id) = id
+            && let Some(Shape::Path(p)) = self.scene.shapes().iter().find(|p| p.id == id).map(|p| &p.shape)
+        {
+            self.show.add(id, p);
+        }
+        Ok(r)
+    }
+
+    /// Yui is still drawing.
+    pub fn showing(&self) -> bool {
+        self.show.busy()
+    }
+
+    /// The hand goes on without anybody looking.
+    pub fn pass(&mut self, now: f64) {
+        self.show.tick(now);
+    }
+
+    /// Yui puts the pen down: parts not begun are taken off. How many.
+    pub fn halt(&mut self) -> usize {
+        let gone = self.show.halt();
+        let now = self.tick();
+        for id in &gone {
+            let _ = self.scene.erase(*id, now);
+        }
+        self.changed();
+        gone.len()
+    }
+
+    /// The board as it is at `now` (ms of a steady clock), the pen on it
+    /// while Yui draws.
+    pub fn render_at(&mut self, c: &mut Canvas, s: &mut dyn Surface, now: f64) {
+        let paper = pack(self.paper());
+        self.show.render(c, s, &self.scene, paper, now);
     }
 
     fn add(&mut self, s: Shape, now: f64) -> Result<u32, String> {

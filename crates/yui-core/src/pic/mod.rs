@@ -151,8 +151,9 @@ impl fmt::Display for Path {
         } else if let Some(m) = &self.many {
             write!(
                 f,
-                "many {name} {} along {} count {}",
+                "many {name} {} {} {} count {}",
                 quote(&m.what),
+                if m.over { "over" } else { "along" },
                 quote(&svg(&m.along)),
                 m.count
             )?;
@@ -249,7 +250,7 @@ pub fn how(verb: &str) -> String {
     let head = match verb {
         "body" => "body \"tên\" \"X,Y,R X,Y,R ... | X,Y,R ...\" [blend N]",
         "many" => {
-            "many \"tên\" \"feather|scale|leaf|petal|blade|tile|drop|dot|star\" along \"M X Y C ...\" count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1]"
+            "many \"tên\" \"feather|scale|leaf|petal|blade|tile|drop|dot|star\" along|over \"M X Y C ...\" count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1]"
         }
         _ => "path \"tên\" \"M X Y C ... Z\"",
     };
@@ -263,6 +264,32 @@ fn color(w: &str) -> Result<String, String> {
     parse_color(w)
         .map(|_| w.to_string())
         .ok_or_else(|| format!("path: \"{w}\" không phải màu (#RRGGBB)"))
+}
+
+/// Curves as models write them: a `C` with two points where three belong
+/// is a `Q`.
+fn read(d: &str) -> Result<BezPath, kurbo::SvgParseError> {
+    BezPath::from_svg(d).or_else(|e| {
+        let mut out = String::new();
+        for (i, c) in d.char_indices() {
+            let run = |c: char| {
+                let rest = &d[i + c.len_utf8()..];
+                let end = rest
+                    .find(|c: char| c.is_ascii_alphabetic() && c != 'e')
+                    .unwrap_or(rest.len());
+                rest[..end]
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|w| !w.is_empty())
+                    .count()
+            };
+            out.push(match c {
+                'C' if run(c) == 4 => 'Q',
+                'c' if run(c) == 4 => 'q',
+                c => c,
+            });
+        }
+        BezPath::from_svg(&out).map_err(|_| e)
+    })
 }
 
 /// A line that makes a part, verb included.
@@ -283,8 +310,7 @@ pub fn parse(line: &str) -> Result<Path, String> {
     if d.len() > MAX_CHARS {
         return Err(format!("{verb}: dài quá {MAX_CHARS} ký tự; chia thành nhiều phần"));
     }
-    let curves =
-        |d: &str| BezPath::from_svg(d.trim()).map_err(|e| format!("{verb} \"{name}\": đường sai cú pháp ({e})"));
+    let curves = |d: &str| read(d.trim()).map_err(|e| format!("{verb} \"{name}\": đường sai cú pháp ({e})"));
     let (mut bones, mut many) = (None, None);
     let d = match verb.as_str() {
         "body" => {
@@ -296,6 +322,7 @@ pub fn parse(line: &str) -> Result<Path, String> {
             many = Some(Many {
                 what: d.trim().to_string(),
                 along: BezPath::new(),
+                over: false,
                 count: 0,
                 size: (0.0, 0.0),
                 turn: (0.0, 0.0),
@@ -431,9 +458,12 @@ pub fn parse(line: &str) -> Result<Path, String> {
                     f.round = true;
                 }
             }
-            "along" => match (it.next(), &mut p.many) {
-                (Some(Tok::Str(d)), Some(m)) => m.along = curves(&d)?,
-                _ => return Err(wrong("along cần một đường trong ngoặc kép")),
+            k @ ("along" | "over") => match (it.next(), &mut p.many) {
+                (Some(Tok::Str(d)), Some(m)) => {
+                    m.along = curves(&d)?;
+                    m.over = k == "over";
+                }
+                _ => return Err(wrong("along hay over cần một đường trong ngoặc kép")),
             },
             "mirrored" => {
                 if let Some(m) = &mut p.many {
@@ -462,7 +492,7 @@ pub fn parse(line: &str) -> Result<Path, String> {
     }
     if let Some(m) = &mut p.many {
         if m.along.elements().len() < 2 || m.count == 0 || m.size.0 <= 0.0 {
-            return Err(wrong("cần along, count và size"));
+            return Err(wrong("cần along hoặc over, count và size"));
         }
         if m.count * m.rows > many::MOST {
             return Err(format!("many: nhiều quá {} cái", many::MOST));
@@ -1041,6 +1071,15 @@ fn lit(c: Rgba, by: f64) -> Rgba {
 pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover>, alpha: f64, shown: f64) {
     let seed = seed_of(&p.name);
     let Some(m) = &p.many else {
+        let mut shown = shown;
+        if let Some(b) = p.bones.as_ref().filter(|_| shown < 1.0) {
+            // First the bones, lightly in pencil; the skin grows over them.
+            sketch(c, b, to, k, shown);
+            shown = ((shown - SKETCH) / (1.0 - SKETCH)).max(0.0);
+            if shown <= 0.0 {
+                return;
+            }
+        }
         let d = to * p.d.clone();
         return lay(c, p, &d, &d, k, within, alpha, shown, seed, 0.0);
     };
@@ -1050,6 +1089,107 @@ pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover
         let one = seed ^ (i as u64 * 77_003);
         lay(c, p, &(to * o.d), &(to * o.line), k, within, alpha, 1.0, one, o.light);
     }
+}
+
+/// The part of a body's time that goes to its pencil sketch.
+const SKETCH: f64 = 0.38;
+
+fn sketch(c: &mut Canvas, b: &Bones, to: Affine, k: f64, shown: f64) {
+    let s = b.sketch();
+    let grey = Rgba::rgb(96, 90, 120, 1.0);
+    let fade = 1.0 - smooth((shown - 0.62) / 0.34);
+    let mut lines: Vec<BezPath> = s
+        .spine
+        .iter()
+        .map(|l| {
+            l.iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if i == 0 {
+                        PathEl::MoveTo((*p).into())
+                    } else {
+                        PathEl::LineTo((*p).into())
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    for (x, y, r) in s.joints {
+        lines.push(kurbo::Circle::new((x, y), r).to_path(0.5));
+    }
+    let n = lines.len() as f64;
+    for (i, l) in lines.into_iter().enumerate() {
+        let run = (shown / (SKETCH * 0.9) * n - i as f64).clamp(0.0, 1.0);
+        if run <= 0.0 || fade <= 0.0 {
+            break;
+        }
+        let mut b = PathBuilder::new();
+        for d in strokes(&(to * l), 1.5 * k, Brush::Pencil, i as u64, 0) {
+            trace(
+                &mut b,
+                &d[..((d.len() as f64 * run).ceil() as usize).min(d.len())],
+                0.0,
+                1.0,
+            );
+        }
+        if let Some(cover) = b.finish().and_then(|p| Cover::of(&p, (c.w, c.h), 0.0)) {
+            cover.paint(c, None, &|_, _, _| grey.with_alpha(0.62 * fade as f32));
+        }
+    }
+}
+
+/// Where the pen is when a part is `shown` so far, on the canvas.
+pub fn tip(p: &Path, to: Affine, shown: f64) -> Option<(f64, f64)> {
+    let along = |d: &BezPath, t: f64| {
+        let mut v = Vec::new();
+        kurbo::flatten(d, 0.5, |e| {
+            if let PathEl::MoveTo(q) | PathEl::LineTo(q) = e {
+                v.push(q)
+            }
+        });
+        let long: f64 = v.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let mut left = long * t.clamp(0.0, 1.0);
+        for w in v.windows(2) {
+            let l = w[0].distance(w[1]);
+            if left <= l {
+                return Some(w[0].lerp(w[1], left / l.max(1e-9)));
+            }
+            left -= l;
+        }
+        v.last().copied()
+    };
+    let at = if let Some(m) = &p.many {
+        let all = m.each(seed_of(&p.name));
+        let i = ((all.len() as f64 * shown) as usize).min(all.len().checked_sub(1)?);
+        to * along(&all[i].line, 0.6)?
+    } else if let Some(b) = p.bones.as_ref().filter(|_| shown < SKETCH) {
+        let s = b.sketch();
+        let l = s.spine.first()?;
+        let i = ((l.len() as f64 * shown / SKETCH) as usize).min(l.len() - 1);
+        to * Point::new(l[i].0, l[i].1)
+    } else {
+        let shown = if p.bones.is_some() {
+            (shown - SKETCH) / (1.0 - SKETCH)
+        } else {
+            shown
+        };
+        match (&p.fill, &p.ink) {
+            // Laying colour the hand goes to and fro across it.
+            (Some(_), ink) if shown < if ink.is_some() { 0.35 } else { 1.0 } => {
+                let t = shown / if ink.is_some() { 0.35 } else { 1.0 };
+                let b = p.d.bounding_box();
+                let x = b.x0 + b.width() * (0.12 + 0.76 * t);
+                let y = b.center().y + (t * 16.0).sin() * b.height() * 0.24;
+                to * Point::new(x, y)
+            }
+            (f, Some(_)) => {
+                let split = if f.is_some() { 0.35 } else { 0.0 };
+                to * along(&p.d, (shown - split) / (1.0 - split))?
+            }
+            _ => return None,
+        }
+    };
+    Some((at.x, at.y))
 }
 
 /// How wide the light goes over from bright to dark on a round thing.
@@ -1101,6 +1241,8 @@ fn lay(
         // Its swelling: how much more of it lies on one side of a point
         // than on the other, seen through a wide blur.
         let far_side = swell(d, k);
+        let quiet = belongs(&p.name, proof::GROUND);
+        let bleed = (f.wash && quiet).then(|| cover.blurred((b.width().min(b.height()) * 0.11).clamp(4.0, 46.0 * k)));
         let hill = f.round.then(|| cover.blurred(far_side));
         // Spreading from where the pen would be put down.
         let spread = if split > 0.0 { (shown / split).min(1.0) } else { 1.0 };
@@ -1121,10 +1263,12 @@ fn lay(
                 let slope = at(-far_side) - at(far_side);
                 let core = smooth((-slope - 0.10) / 0.60);
                 let glow = smooth((slope - 0.22) / 0.62);
-                q = lit(q, 0.34 * glow - 0.36 * core);
+                // The ground and the sky are no apples.
+                let much = if quiet { 0.18 } else { 1.0 };
+                q = lit(q, much * (0.24 * glow - 0.25 * core));
                 // Light thrown back from the ground, along the lower rim.
                 let back = smooth((-slope - 0.62) / 0.3);
-                q = lit(q, 0.14 * back);
+                q = lit(q, much * 0.08 * back);
             }
             let mut a = alpha;
             if let Some(r) = &rim {
@@ -1136,6 +1280,10 @@ fn lay(
             } else {
                 // The tooth of the paper, barely there.
                 q = lit(q, 0.012 * (hash(x as i64, y as i64, 7) * 2.0 - 1.0));
+            }
+            if let Some(e) = &bleed {
+                let ragged = 0.20 * cloud(x / (70.0 * k), y / (70.0 * k), seed ^ 0x77);
+                a *= smooth((e.at(x as i32, y as i32) as f64 + ragged - 0.42) / 0.34) as f32;
             }
             if spread < 1.0 {
                 let from =
@@ -1230,6 +1378,9 @@ mod tests {
         // Arcs and short forms become plain curves: once printed, it stays.
         let again = parse(&p.to_string()).unwrap();
         assert_eq!(again.to_string(), p.to_string());
+        // Two points after a C: meant as a Q.
+        let q = parse("path \"a\" \"M 640 490 C 690 435 665 370\" ink #000000 3").unwrap();
+        assert!(q.to_string().contains("Q 690 435 665 370"));
         for bad in [
             "path \"a\"",
             "path \"a\" \"100 100\" fill #fff000",

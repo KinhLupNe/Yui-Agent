@@ -1820,7 +1820,7 @@ fn ring_around(
 }
 
 /// Where a surface puts its units.
-fn affine(s: &dyn Surface) -> kurbo::Affine {
+pub fn affine(s: &dyn Surface) -> kurbo::Affine {
     let (ox, oy) = s.map(0.0, 0.0);
     kurbo::Affine::translate((ox, oy)) * kurbo::Affine::scale(s.zoom())
 }
@@ -2055,8 +2055,17 @@ pub fn caption_band(canvas_h: usize, scale: f64) -> usize {
 /// Draw only captions (`Some(true)`), only the rest (`Some(false)`), or
 /// everything (`None`).
 pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64, captions: Option<bool>) {
-    // Panels and text underneath, marks (boxes, arrows, labels) above them,
-    // the caption on top.
+    let list: Vec<Placed> = ordered(scene)
+        .into_iter()
+        .filter(|p| captions.is_none_or(|want| want == matches!(p.shape, Shape::Caption { .. })))
+        .cloned()
+        .collect();
+    render_list(c, s, scene, &list, now_ms);
+}
+
+/// The shapes, the lowest first: panels and text underneath, marks (boxes,
+/// arrows, labels, pictures) above them, the caption on top.
+pub fn ordered(scene: &Scene) -> Vec<&Placed> {
     let layer = |sh: &Shape| match sh {
         Shape::Platter { .. } | Shape::Card { .. } | Shape::Text { .. } => 0,
         Shape::Caption { .. } => 2,
@@ -2064,10 +2073,12 @@ pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f
     };
     let mut order: Vec<&Placed> = scene.shapes().iter().collect();
     order.sort_by_key(|p| layer(&p.shape));
-    for p in order {
-        if captions.is_some_and(|want| want != matches!(p.shape, Shape::Caption { .. })) {
-            continue;
-        }
+    order
+}
+
+/// Draw these shapes of the scene, in this order.
+pub fn render_list(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, list: &[Placed], now_ms: f64) {
+    for p in list {
         let a = opacity(p, now_ms);
         if a <= 0.0 {
             continue;
@@ -2077,19 +2088,26 @@ pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f
                 let shown = ((now_ms - p.born_ms) / 1000.0 * CAPTION_CPS).max(1.0) as usize;
                 render_caption(c, s, text, shown, a);
             }
-            Shape::Path(q) => {
-                let to = affine(s);
-                // Drawn only where the part it belongs to is filled.
-                let part = q.within.as_ref().and_then(|name| scene.part(name));
-                let cover = part.and_then(|b| pic::inside(b, to, (c.w, c.h)));
-                if q.within.is_some() && cover.is_none() {
-                    continue;
-                }
-                pic::paint(c, q, to, s.zoom(), cover.as_ref(), a as f64, 1.0);
-            }
+            Shape::Path(q) => picture_part(c, s, scene, q, a as f64, 1.0),
             shape => render_shape(c, s, shape, a),
         }
     }
+}
+
+/// A part of a picture as far as the hand has got (0..1).
+pub fn render_part_of(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, p: &pic::Path, shown: f64) {
+    picture_part(c, s, scene, p, 1.0, shown);
+}
+
+fn picture_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, q: &pic::Path, alpha: f64, shown: f64) {
+    let to = affine(s);
+    // Drawn only where the part it belongs to is filled.
+    let part = q.within.as_ref().and_then(|name| scene.part(name));
+    let cover = part.and_then(|b| pic::inside(b, to, (c.w, c.h)));
+    if q.within.is_some() && cover.is_none() {
+        return;
+    }
+    pic::paint(c, q, to, s.zoom(), cover.as_ref(), alpha, shown);
 }
 
 /// Greedy word wrap at `max_w` canvas pixels.

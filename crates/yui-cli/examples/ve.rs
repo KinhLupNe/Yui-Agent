@@ -165,6 +165,52 @@ fn load(path: &str, looks: usize) -> Result<Board, String> {
     Ok(b)
 }
 
+/// A kept answer as the person sees it come: a picture of the sheet now and
+/// then, and how long one frame takes.
+fn film(path: &str, dir: &str) -> Result<(), String> {
+    let t = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut b = Board::new();
+    for l in t.lines().map(str::trim).take_while(|l| !l.starts_with("===")) {
+        for l in painter::expand(l).unwrap_or_default() {
+            if painter::allowed(&l) {
+                b.draw_shown(&Ruler::Paper.line(&l, true)?)?;
+            }
+        }
+    }
+    let (w, h) = (1200, 750);
+    let (mut now, mut n, mut cost): (f64, usize, Vec<f64>) = (0.0, 0, Vec::new());
+    while b.showing() {
+        let mut c = Canvas::new(w, h);
+        let mut s = BoardSurface {
+            fit: Fit::new(w, h),
+            scale: 1.0,
+            text: letters,
+        };
+        let t0 = std::time::Instant::now();
+        b.render_at(&mut c, &mut s, now);
+        cost.push(t0.elapsed().as_secs_f64() * 1000.0);
+        if n % 25 == 6 {
+            let rgb: Vec<u8> =
+                c.px.iter()
+                    .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+                    .collect();
+            png(&format!("{dir}/{:05.0}.png", now), w, h, &rgb)?;
+        }
+        now += 50.0;
+        n += 1;
+    }
+    cost.sort_by(f64::total_cmp);
+    println!(
+        "{path}: vẽ trong {:.1} s, {n} khung; mỗi khung {:.0} ms (giữa), {:.0} ms (p95), {:.0} ms (lâu nhất)",
+        now / 1000.0,
+        cost[n / 2],
+        cost[n * 95 / 100],
+        cost[n - 1]
+    );
+    Ok(())
+}
+
 /// How it was: the lines the talking model wrote for the board by itself.
 fn before(what: &str, out: &str) -> Result<(), String> {
     let g = Gemini::from_env()?;
@@ -319,6 +365,7 @@ fn main() -> Result<(), String> {
             }
             sheet(&boards, boards.len().min(2), out)
         }
+        ["phim", file, dir] => film(file, dir),
         ["truoc", what, out] => before(what, out),
         ["sau", what, out] => after(what, out, None),
         ["sau", what, out, model] => after(what, out, Some(model)),
