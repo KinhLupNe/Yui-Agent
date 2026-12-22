@@ -92,7 +92,9 @@ DRAW (like a person guiding with a pen)
 - Drawings fade after a while: asked to mark it again, draw it again, unless "Drawn now" in the SCREEN note lists it. Step done: erase it. "tắt", "xoá", "bỏ đi" while drawings show means the drawings (clear), never an app.
 
 BOARD (bảng vẽ, bảng trắng)
-- To explain with a sketch: board open, then board draw with draw lines. The paper has its own ruler, the same length both ways: 0-1000 across, 0-625 down, from the paper's top-left corner, wherever the window is. Numbers there, no names.
+- A PICTURE of something (an animal, a person, a plant, a place, a thing, a scene: "vẽ con gà"): call picture with the whole wish in it, once; never draw it yourself. A painter draws it on the board while you go on talking; it takes half a minute or more, say so in a few words. The [Yui] note says when it is done.
+- To change a picture: small and exact (bigger, smaller, moved, flipped, gone): board draw with group "con gà" scale 1.3, using the names in the BOARD note. Anything that needs drawing ("cho nó cái mũ"): picture again, saying what to change.
+- To explain with a sketch, diagram or arrows: board open, then board draw with draw lines. The paper has its own ruler, the same length both ways: 0-1000 across, 0-625 down, from the paper's top-left corner, wherever the window is. Numbers there, no names.
 - Plan the whole picture on the paper first, with a margin, then draw it in one call. To change it: clear and draw it whole again, or erase the wrong part; never the same shapes on top. The [Yui] BOARD note lists what is on it.
 - The user draws on it too: their strokes are part of the picture. Save when asked. window "bảng vẽ" aside moves it out of the way.
 "#;
@@ -139,6 +141,8 @@ pub fn tools() -> Value {
               "lines": s("for draw: draw lines, one per line"),
               "name": s("for save/load: the board's name"),
           }), &["op"]),
+        f("picture", "Have Yui's painter draw a picture on the board (it opens by itself), or change the picture there. For anything that has a look of its own; not for diagrams and arrows.",
+          json!({ "what": s("the whole wish in Vietnamese: subject, what it does, mood, colours, what to change") }), &["what"]),
         f("say", "Show a short text on the screen for the user to read (a link, a number, a code).",
           json!({ "text": s("the text") }), &["text"]),
         f("task", "Long work in the background: op 'delegate' starts it (text = the full request), 'status' reports, 'stop' stops it.",
@@ -468,7 +472,7 @@ mod tests {
             .map(|f| f["name"].as_str().unwrap())
             .collect();
         for n in [
-            "act", "find", "check", "draw", "board", "say", "task", "notes", "handoff",
+            "act", "find", "check", "draw", "board", "picture", "say", "task", "notes", "handoff",
         ] {
             assert!(names.contains(&n), "{n}");
         }

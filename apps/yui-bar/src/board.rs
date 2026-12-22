@@ -198,9 +198,50 @@ pub fn from_yui(app: &AppHandle, rest: &str) {
         }
         "list" => format!("các bảng đã lưu: {}", files().join(", ")),
         "draw" => draw_units(app, arg),
+        "halt" => {
+            let n = app.state::<Boards>().board.lock().unwrap().halt();
+            format!("đã ngừng vẽ, bỏ {n} phần chưa vẽ tới")
+        }
         _ => return,
     };
     changed(app, &note);
+}
+
+/// Whether somebody already keeps the picture moving.
+static MOVING: AtomicBool = AtomicBool::new(false);
+
+/// The board's own steady clock, for the hand that draws.
+fn clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// While Yui draws a picture: a new look at the board every moment.
+fn keep_moving(app: &AppHandle) {
+    if MOVING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let on = {
+                let b = app.state::<Boards>();
+                let mut b = b.board.lock().unwrap();
+                b.pass(clock());
+                b.showing()
+            };
+            let _ = app.emit_to("board", "board-frame", ());
+            if !on {
+                break;
+            }
+        }
+        MOVING.store(false, Ordering::SeqCst);
+        // A part that came in between the last look and the end.
+        if app.state::<Boards>().board.lock().unwrap().showing() {
+            keep_moving(&app);
+        }
+    });
 }
 
 /// A draw line in board units, put on the board.
@@ -209,7 +250,8 @@ fn draw_units(app: &AppHandle, line: &str) -> String {
         return "lỗi: bảng vẽ chưa mở; gọi board op open trước rồi vẽ lại".into();
     }
     let b = app.state::<Boards>();
-    let r = b.board.lock().unwrap().apply(line);
+    let r = b.board.lock().unwrap().draw_shown(line);
+    keep_moving(app);
     match r {
         Ok(r) => r,
         Err(e) => format!("lỗi: {e}"),
@@ -233,7 +275,11 @@ pub fn board_image(app: AppHandle, w: u32, h: u32, scale: f64) -> Result<String,
         scale: scale.clamp(0.5, 4.0),
         text: |t: &str, px: f64, bold: bool| text_mask(t, px, bold),
     };
-    app.state::<Boards>().board.lock().unwrap().render(&mut c, &mut s);
+    app.state::<Boards>()
+        .board
+        .lock()
+        .unwrap()
+        .render_at(&mut c, &mut s, clock());
     let mut rgb = Vec::with_capacity(w * h * 3);
     for p in &c.px {
         rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);

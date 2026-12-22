@@ -15,6 +15,7 @@
 
 use yui_brain::gemini::{Gemini, Request};
 use yui_brain::painter::{self, Pen, Wish};
+use yui_brain::studio::{FromStudio, Studio};
 use yui_core::art::Canvas;
 use yui_core::board::{self, Board, BoardSurface, Fit};
 use yui_core::pic::Path;
@@ -211,6 +212,50 @@ fn film(path: &str, dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The whole way as Yui goes it: sketch, race of models, second look; when
+/// each thing came. The board (its own units) is kept in OUT.
+fn real(what: &str, out: &str) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t0 = std::time::Instant::now();
+    let look = |b: &Board| {
+        let data = picture(b, 1200, 750);
+        yui_core::frame::jpeg(
+            &yui_core::frame::Rgb {
+                width: 1200,
+                height: 750,
+                data,
+            },
+            88,
+        )
+        .ok()
+    };
+    let _studio = Studio::begin(what.to_string(), Vec::new(), Box::new(look), tx);
+    let mut b = Board::new();
+    let (mut n, mut last) = (0, 0.0);
+    for m in rx {
+        let s = t0.elapsed().as_secs_f64();
+        match m {
+            FromStudio::Line(l) => {
+                n += 1;
+                if n == 1 || s - last > 2.0 {
+                    println!("{s:5.1} s  dòng {n}: {}", l.chars().take(70).collect::<String>());
+                }
+                last = s;
+                if let Err(e) = b.apply(&l) {
+                    println!("  {e}");
+                }
+            }
+            FromStudio::Status(t) => println!("{s:5.1} s  [{t}]"),
+            FromStudio::Done { ok, text } => {
+                println!("{s:5.1} s  xong ({ok}): {text}");
+                break;
+            }
+        }
+    }
+    std::fs::write(out, b.to_text()).map_err(|e| e.to_string())?;
+    png(&format!("{out}.png"), W, H, &picture(&b, W, H))
+}
+
 /// How it was: the lines the talking model wrote for the board by itself.
 fn before(what: &str, out: &str) -> Result<(), String> {
     let g = Gemini::from_env()?;
@@ -366,6 +411,7 @@ fn main() -> Result<(), String> {
             sheet(&boards, boards.len().min(2), out)
         }
         ["phim", file, dir] => film(file, dir),
+        ["that", what, out] => real(what, out),
         ["truoc", what, out] => before(what, out),
         ["sau", what, out] => after(what, out, None),
         ["sau", what, out, model] => after(what, out, Some(model)),

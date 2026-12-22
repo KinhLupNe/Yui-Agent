@@ -36,8 +36,12 @@ use serde_json::{Value, json};
 use yui_brain::gemini::Gemini;
 use yui_brain::live::{self, Live};
 use yui_brain::memory::{self, Kind, Memory};
+use yui_brain::painter;
 use yui_brain::realtime::{self, AgentEvent, Scheduling, ToolCall};
+use yui_brain::studio::{FromStudio, Studio};
 use yui_brain::turns_wire::{Talker, Turns};
+use yui_core::art::Canvas;
+use yui_core::board::{Board, BoardSurface, Fit};
 use yui_core::coords::Rect;
 use yui_core::frame::{self, Rgb, Ring};
 use yui_core::trace::{self, Lane as L};
@@ -598,6 +602,12 @@ pub fn main(args: &Args) -> ExitCode {
     let mut pending_board: Option<String> = None;
     // The board order under way, until the bar has answered every line.
     let mut board: Option<BoardWork> = None;
+    // The painter at work, and what lies on the board (for it to go on from).
+    let (ptx, prx) = mpsc::channel::<(u64, FromStudio)>();
+    let mut painting: Option<(u64, Studio, String)> = None;
+    let mut paintings = 0u64;
+    let mut on_board: Vec<String> = Vec::new();
+    let mut board_open = false;
     // Lines the bar got before the hands said they were done.
     let mut owed_early = 0usize;
 
@@ -723,6 +733,20 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 Ok(Ctl::BoardState(j)) => {
                     let _ = jtx.send(Job::BoardView(board_view(&j)));
+                    if let Ok(v) = serde_json::from_str::<Value>(&j) {
+                        board_open = v["open"].as_bool() == Some(true);
+                        // The sheet was closed under the painter's hand.
+                        if v["note"].as_str().is_some_and(|n| n.contains("đóng bảng"))
+                            && let Some((_, s, _)) = painting.take()
+                        {
+                            s.stop();
+                        }
+                        on_board = v["shapes"].as_array().map_or(Vec::new(), |a| {
+                            a.iter()
+                                .filter_map(|s| s.as_str()?.split_once(' ').map(|(_, l)| l.to_string()))
+                                .collect()
+                        });
+                    }
                     let note = board_note(&j);
                     trace::note(L::Bar, L::Core, "trạng thái bảng vẽ", &note);
                     pending_board = Some(note);
@@ -787,6 +811,41 @@ pub fn main(args: &Args) -> ExitCode {
             }
         }
 
+        // ---- the painter
+        if ledger.lock().unwrap().locked()
+            && let Some((_, s, what)) = painting.take()
+        {
+            // "Dừng" is for the painter too: what is not drawn stays off.
+            s.stop();
+            out.line('B', "halt");
+            trace::note(L::Core, L::Task, "dừng vẽ", &what);
+        }
+        while let Ok((n, m)) = prx.try_recv() {
+            if painting.as_ref().is_none_or(|p| p.0 != n) {
+                continue;
+            }
+            match m {
+                FromStudio::Line(l) => {
+                    if !board_open {
+                        board_open = true;
+                        out.line('B', "open");
+                    }
+                    out.line('B', &format!("draw {l}"));
+                }
+                FromStudio::Status(s) => out.line('T', &s),
+                FromStudio::Done { ok, text } => {
+                    let Some((_, _, what)) = painting.take() else { continue };
+                    trace::note(L::Task, L::Core, if ok { "vẽ xong" } else { "không vẽ được" }, &text);
+                    remember(Kind::Result, request, &format!("picture: {text}"), None);
+                    news.push(if ok {
+                        format!("[Yui] The picture \"{what}\" is on the board: {text}. Tell the user in one short warm sentence.")
+                    } else {
+                        painter::YOURSELF.to_string()
+                    });
+                }
+            }
+        }
+
         // ---- a board order is over once the bar has answered
         if board
             .as_ref()
@@ -816,7 +875,7 @@ pub fn main(args: &Args) -> ExitCode {
         }
 
         // ---- the session: up while there is something to do
-        let working = ledger.lock().unwrap().working() || task.is_some();
+        let working = ledger.lock().unwrap().working() || task.is_some() || painting.is_some();
         let want = hearing || working || speaking || start_pending;
         if let Some(rx) = &connecting {
             match rx.try_recv() {
@@ -1395,7 +1454,31 @@ pub fn main(args: &Args) -> ExitCode {
             if tool == "board" {
                 pending_board = None;
             }
-            if let Some(line) = o.call.key.strip_prefix(BOARD_OP) {
+            if tool == "picture" {
+                // Painted in the background: the hands stay free, and a new
+                // wish takes the place of the old one.
+                paintings += 1;
+                let (n, tx) = (paintings, ptx.clone());
+                let (stx, srx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    for m in srx {
+                        if tx.send((n, m)).is_err() {
+                            return;
+                        }
+                    }
+                });
+                if painting.take().is_some() {
+                    out.line('B', "halt");
+                }
+                let there = if board_open { on_board.clone() } else { Vec::new() };
+                painting = Some((n, Studio::begin(body.clone(), there, Box::new(board_jpeg), stx), body));
+                let receipt = Receipt {
+                    end: End::Reached,
+                    text: "đã giao cho người vẽ, đang vẽ lên bảng; sẽ có ghi chú khi xong. Đừng gọi lại, cứ nói chuyện tiếp.".into(),
+                    tried: Default::default(),
+                };
+                post.extend(ledger.lock().unwrap().finish(o.no, receipt, false, clock()));
+            } else if let Some(line) = o.call.key.strip_prefix(BOARD_OP) {
                 // The bar does this one, and answers with the board's state.
                 trace::hop(L::Core, L::Bar, "lệnh bảng vẽ", None, None, line);
                 out.line('B', line);
@@ -1410,7 +1493,7 @@ pub fn main(args: &Args) -> ExitCode {
                 let _ = jtx.send(Job::Do(Box::new(o)));
             }
         }
-        let now_working = ledger.lock().unwrap().working() || task.is_some();
+        let now_working = ledger.lock().unwrap().working() || task.is_some() || painting.is_some();
         if now_working != working_shown {
             working_shown = now_working;
             out.line('W', if now_working { "1" } else { "0" });
@@ -1616,7 +1699,7 @@ pub fn main(args: &Args) -> ExitCode {
                         continue;
                     }
                     match call.name.as_str() {
-                        "act" | "draw" | "find" | "check" | "inspect" | "board" => {
+                        "act" | "draw" | "find" | "check" | "inspect" | "board" | "picture" => {
                             if task.is_some() && matches!(call.name.as_str(), "act" | "draw" | "find") {
                                 reply(
                                     c,
@@ -1796,6 +1879,31 @@ fn forget_calls(ledger: &Shared, post: &mut [Reply]) {
     }
 }
 
+/// The board as the painter sees it when it looks again.
+fn board_jpeg(b: &Board) -> Option<Vec<u8>> {
+    let (w, h) = (1200usize, 750usize);
+    let mut c = Canvas::new(w, h);
+    let mut s = BoardSurface {
+        fit: Fit::new(w, h),
+        scale: 1.0,
+        text: |t: &str, px: f64, bold: bool| yui_win::overlay::text_mask(t, px, bold),
+    };
+    b.render(&mut c, &mut s);
+    let data =
+        c.px.iter()
+            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+            .collect();
+    frame::jpeg(
+        &Rgb {
+            width: w,
+            height: h,
+            data,
+        },
+        88,
+    )
+    .ok()
+}
+
 /// A board order that the bar carries out by itself.
 const BOARD_OP: &str = "board op ";
 
@@ -1827,6 +1935,20 @@ fn as_order(call: &ToolCall, shown: Ms) -> Result<Call, String> {
             seen: shown,
             ..Call::default()
         },
+        "picture" => {
+            let what = call.arg("what");
+            if what.trim().is_empty() {
+                return Err("picture: cần what, nói rõ vẽ gì".into());
+            }
+            Call {
+                id: call.id.clone(),
+                key: format!("picture\n{}", what.trim().to_lowercase()),
+                tool,
+                body: what.trim().to_string(),
+                seen: shown,
+                ..Call::default()
+            }
+        }
         "board" => {
             let op = call.arg("op");
             let key = match op.as_str() {
@@ -1874,21 +1996,33 @@ fn board_note(j: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(j) else {
         return format!("[Yui] BOARD: {j}");
     };
-    let shapes: Vec<String> = v["shapes"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|l| {
-                    // "@3 pen 1 2 3 4" -> "@3 pen"; keep labels.
-                    let mut w = l.splitn(3, ' ');
-                    let (id, verb) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
-                    let label = l.split_once('"').map(|(_, t)| format!(" \"{}", t)).unwrap_or_default();
-                    format!("{id} {verb}{label}")
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut shapes: Vec<String> = Vec::new();
+    // A picture is told by its things and their parts, not by its curves.
+    let mut pictures: Vec<(String, Vec<String>)> = Vec::new();
+    for l in v["shapes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let mut w = l.splitn(3, ' ');
+        let (id, verb) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+        if yui_core::pic::VERBS.contains(&verb) {
+            let name = l.split('"').nth(1).unwrap_or("");
+            let (thing, part) = name.split_once('/').unwrap_or((name, ""));
+            let at = pictures.iter().position(|p| p.0 == thing).unwrap_or_else(|| {
+                pictures.push((thing.to_string(), Vec::new()));
+                pictures.len() - 1
+            });
+            if !part.is_empty() && pictures[at].1.len() < 14 {
+                pictures[at].1.push(part.to_string());
+            }
+            continue;
+        }
+        // "@3 pen 1 2 3 4" -> "@3 pen"; keep labels.
+        let label = l.split_once('"').map(|(_, t)| format!(" \"{t}")).unwrap_or_default();
+        shapes.push(format!("{id} {verb}{label}"));
+    }
+    shapes.extend(
+        pictures
+            .into_iter()
+            .map(|(n, p)| format!("picture \"{n}\" ({})", p.join(", "))),
+    );
     format!(
         "[Yui] BOARD: {} {}; {} shapes{}{}. Saved boards: {}. Last: {}",
         if v["open"].as_bool() == Some(true) {

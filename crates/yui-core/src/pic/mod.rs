@@ -677,6 +677,11 @@ impl Path {
         self.mapped(Affine::translate(step), 1.0)
     }
 
+    /// The same on a sheet with other units.
+    pub fn scaled(&self, k: f64) -> Path {
+        self.mapped(Affine::scale(k), k)
+    }
+
     /// Its curves as points, for erasing and picking.
     pub fn outline(&self) -> Vec<(f64, f64)> {
         let mut v = Vec::new();

@@ -98,7 +98,7 @@ pub const ACT: [Entry; 14] = [
 ];
 
 /// Lines for `draw` and for the board.
-pub const DRAW: [Entry; 19] = [
+pub const DRAW: [Entry; 20] = [
     e(
         "circle",
         "circle T [colour] | circle X,Y,R",
@@ -186,6 +186,12 @@ pub const DRAW: [Entry; 19] = [
     e("copy", "copy", "the selected drawings", "copy"),
     e("cut", "cut", "the selected drawings", "cut"),
     e("paste", "paste X,Y", "top-left corner of the copy", "paste 400,300"),
+    e(
+        "group",
+        "group \"NAME\" move DX DY | scale K | turn DEGREES | flip | front | back | drop",
+        "board only: every part of a named thing of a picture",
+        "group \"con gà\" scale 1.3",
+    ),
     e("erase", "erase @ID", "one drawing", "erase @3"),
     e("clear", "clear", "all drawings", "clear"),
 ];

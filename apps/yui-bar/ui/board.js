@@ -344,6 +344,9 @@ T.event.listen("board-changed", (ev) => {
   refresh();
 });
 
+// Yui is drawing: only the picture changes.
+T.event.listen("board-frame", refresh);
+
 window.addEventListener("DOMContentLoaded", async () => {
   layout();
   try {

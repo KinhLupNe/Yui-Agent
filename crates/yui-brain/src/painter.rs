@@ -17,6 +17,17 @@ pub const THINKS: std::time::Duration = std::time::Duration::from_secs(60);
 /// Looks at its own picture at most this often.
 pub const LOOKS: usize = 1;
 
+/// Bones that are right for whole families of subjects, looked at one by
+/// one: a small model does not know how a duck lies on the water.
+pub const POSES: &str = r#"swimming bird, faces left (duck, goose; a swan has a longer neck): "716,320,26 670,350,58 588,382,84 480,388,90 392,350,72 354,284,48 340,226,46 322,186,56"
+standing bird: "668,392,40 600,372,78 510,352,112 428,306,96 386,216,76"
+four-legged animal (dog, horse, cow, sheep; longer or thicker as needed): "740,262,54 650,276,82 540,282,76 430,272,88 352,214,56 300,166,58 236,186,34 | 716,300,50 730,392,26 716,470,18 706,514,20 | 664,320,40 668,400,24 660,470,17 652,514,19 | 446,330,46 440,410,24 438,470,17 428,514,19 | 398,320,42 386,410,23 384,470,17 374,514,19"
+sitting cat, rabbit, fox: "590,452,70 556,384,92 500,290,70 478,212,54 470,142,76 | 470,330,40 452,420,24 446,494,22 | 520,340,40 512,430,24 508,498,22 | 610,440,64 566,498,28 520,506,20"
+standing person (skin; clothes are further parts over it): "500,120,58 500,196,24 500,250,62 500,330,56 500,380,60 | 474,400,38 468,470,26 466,532,20 452,544,18 | 526,400,38 532,470,26 534,532,20 548,544,18 | 450,232,24 410,300,18 392,366,15 | 550,232,24 590,300,18 608,366,15"
+head and shoulders: "500,620,170 500,540,120 500,440,54 500,330,112 500,235,126"
+fish: "790,300,14 700,304,40 590,306,84 460,306,108 340,308,84 268,314,42"
+tree (the crown is further parts): "500,540,60 496,470,38 500,390,34 | 500,410,30 420,310,22 360,250,16 | 500,400,30 580,300,22 650,240,16 | 500,400,28 510,280,20 506,200,14""#;
+
 const RULES: &str = r##"You are the painter of Yui, an assistant that draws on a sheet of paper while a person watches. You get one wish and draw it so that they say "wow": a warm, rich storybook illustration with a clear silhouette, a small harmonious palette and the details that give the subject its character. You write drawing lines, nothing else.
 
 THE PAPER: x 0-1000 left to right, y 0-625 top to bottom, the same length both ways.
@@ -40,7 +51,7 @@ A part written again under the same name replaces the old one in its place. Late
 
 HOW TO DRAW
 1. // lines first: the 3-5 marks by which anyone knows this subject at once, as shapes you will draw (duck: flat bill round at the tip, webbed feet, body lying low like a boat, tail tip curled up); the pose; the palette of 5-7 colours. Then draw at once, the main mass first: the person sees it appear. Every mark you named must be there in the end.
-2. BONES FIRST. Tail, trunk, neck and head of an animal are ONE body line of 4-8 circles along the spine, with the radii of the real animal; thighs or a second mass as further rows. Never draw head, neck and trunk as separate parts. The subject fills 60-75% of the height of the sheet, its feet near y 520.
+2. BONES FIRST. Tail, trunk, neck and head of an animal are ONE body line of 4-8 circles along the spine, with the radii of the real animal; thighs or a second mass as further rows. Never draw head, neck and trunk as separate parts. Start from the pose in BONES THAT WORK that comes nearest and change it: turn a neck, lengthen a leg, lean the spine; mirror it by x -> 1000-x. The subject fills 60-75% of the height of the sheet, its feet near y 520.
 3. Then under it: the background as one loose wash patch, a ground, a soft shadow, tail, legs. Then on it: belly or chest in a lighter colour, markings (in the body, soft 4-10), wing or arm as a second body, then beak, muzzle, ears, comb, last the eye. Two or three simple things in the distance, two or three in front (grass, leaves, stones).
 4. RICH, by repeating: feathers on tail and wing, scales on the breast, leaves, fur strokes, roof tiles, bricks, waves, grass with "many", in rows, vary 0.2-0.8, each in a colour near its ground.
 5. Character: ask what a child would miss if it were gone, and exaggerate it a little. Hen: full breast, short S neck, tail a high fan of 6-9 broad feathers, red comb of rounded points and wattle, scalloped wing. Duck: long low boat of a body, round head on a short neck, broad flat bill with a smile, tail tip curled up, webbed feet. Cat: big head, two pointed ears with pink insides, large eyes with iris and slit, small nose, whiskers, curled tail, stripes.
@@ -75,6 +86,10 @@ many "nền/cỏ gần" "blade" along "M 170 556 C 240 548 300 550 340 560" coun
 many "nền/cỏ phải" "blade" along "M 700 556 C 760 548 820 550 860 558" count 10 size 58 80 turn -105 -80 vary 0.8 fill #8CA75F #66823F 0
 "##;
 
+/// For the model that talks, when no painter answers: enough of the
+/// language to draw something decent itself.
+pub const YOURSELF: &str = "[Yui] The painter cannot be reached (the models are overrun). Do not leave the sheet empty: tell the user in one short sentence that you draw it yourself, simpler, and call board draw now with at most 12 lines of this language (x 0-1000, y 0-625, back to front): paper #FBF4E4 | body \"con gà/thân\" \"X,Y,R X,Y,R ...\" fill #C2 round ink #C 5 : circles along the spine from tail to head, one mass | path \"con gà/mỏ\" \"M X Y C ... Z\" fill #C ink #C 3 on \"con gà/thân\" | many \"con gà/đuôi\" \"feather\" along \"M X Y L X Y\" count 6 size 140 turn -80 -20 fill #C ink #C 3 under \"con gà/thân\" | legs as thick lines: path \"con gà/chân\" \"M X Y L X Y\" ink #C 9 brush marker edge #C 2.5 under \"con gà/thân\" | eyes: a dark path with a small white one on it.";
+
 /// What is asked of it.
 #[derive(Debug, Clone, Default)]
 pub struct Wish {
@@ -86,7 +101,7 @@ pub struct Wish {
 
 fn request(user: String, image: Option<Vec<u8>>) -> Request {
     Request {
-        system: RULES.to_string(),
+        system: format!("{RULES}\nBONES THAT WORK\n{POSES}\n"),
         user,
         thinking: Some("medium".into()),
         json: false,
@@ -107,6 +122,20 @@ pub fn first(w: &Wish) -> Request {
     };
     request(
         format!("WISH: {}\n\n{there}\n\nTwo or three // lines, then draw.", w.what),
+        None,
+    )
+}
+
+/// The one before was cut off in the middle: another hand goes on.
+pub fn go_on(w: &Wish, lines: &[String]) -> Request {
+    request(
+        format!(
+            "WISH: {}\n\nAnother painter began this and had to leave. On the sheet, the lowest first:\n{}\n\n\
+             Go on from here until the picture is whole: keep what is there, do not write it again, fit in with its colours and pose. \
+             One or two // lines, then the parts that are missing (the main mass first if there is none yet).",
+            w.what,
+            lines.join("\n")
+        ),
         None,
     )
 }
@@ -296,6 +325,21 @@ mod tests {
         );
         assert_eq!(p.push("group \"a\" flip"), Vec::<String>::new());
         assert_eq!(p.end().as_deref(), Some("group \"a\" flip"));
+    }
+
+    /// Every pose taught is one skin that stands on the sheet.
+    #[test]
+    fn the_poses_are_whole() {
+        for l in POSES.lines() {
+            let bones = l.split('"').nth(1).unwrap();
+            let p = yui_core::pic::parse(&format!("body \"x\" \"{bones}\" blend 26 fill #000000")).unwrap();
+            let rings =
+                p.d.elements()
+                    .iter()
+                    .filter(|e| format!("{e:?}").starts_with("MoveTo"))
+                    .count();
+            assert_eq!(rings, 1, "{l}");
+        }
     }
 
     /// The lines the painter learns from are lines Yui draws.
