@@ -58,7 +58,7 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
     // SAFETY: fully initialized INPUT records.
     let n = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } as usize;
     if n < inputs.len() {
-        return Err("Windows chặn input (cửa sổ quyền cao hơn, hoặc màn hình khóa/UAC)".into());
+        return Err("Windows không nhận phím chuột của Yui: cửa sổ này chạy quyền quản trị, hoặc màn hình đang khoá hay hỏi UAC. Nhờ người dùng tự làm bước này".into());
     }
     Ok(())
 }
@@ -151,10 +151,17 @@ pub fn modifier_guard() -> Result<(), String> {
     for vk in MODIFIER_VKS {
         // SAFETY: GetAsyncKeyState only reads key state.
         if !ours.contains(&vk) && unsafe { GetAsyncKeyState(vk as i32) } < 0 {
-            return Err("người dùng đang giữ Shift/Ctrl/Alt/Win, hãy thả ra trước khi Yui gõ".into());
+            return Err(
+                "người dùng đang giữ Shift, Ctrl, Alt hoặc Win nên Yui chưa bấm gì; nhờ họ thả ra rồi gọi lại".into(),
+            );
         }
     }
     Ok(())
+}
+
+/// Yui is holding the left button (a drag is under way).
+pub fn left_held() -> bool {
+    state::held().buttons().contains(&Button::Left)
 }
 
 /// THE clean-up (design 5.5): let go of every key and button Yui holds.

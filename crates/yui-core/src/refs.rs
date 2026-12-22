@@ -193,6 +193,35 @@ pub fn point_for(verb: &str, x: u32, y: u32) -> String {
     }
 }
 
+/// `click @"nút Mở" 512,300`: the line without the numbers after its one
+/// name, and the numbers, which only say which of several things with that
+/// name is meant. A drag keeps them: there they are where to let go.
+pub fn hint(line: &str) -> (String, Option<(f64, f64)>) {
+    let same = || (line.to_string(), None);
+    let verb = line.split_whitespace().next().unwrap_or("").to_lowercase();
+    let rs = refs(line);
+    let [r] = &rs[..] else { return same() };
+    if !matches!(verb.as_str(), "click" | "move" | "type" | "scroll") {
+        return same();
+    }
+    let after = line[r.end..].trim_start();
+    let word = after.split_whitespace().next().unwrap_or("");
+    let Some((x, y)) = word.split_once(',') else {
+        return same();
+    };
+    if word.starts_with(['+', '-', '"']) {
+        return same();
+    }
+    match (x.parse::<f64>(), y.parse::<f64>()) {
+        (Ok(x), Ok(y)) => {
+            let rest = after[word.len()..].trim_start();
+            let l = format!("{} {rest}", &line[..r.end]);
+            (l.trim_end().to_string(), Some((x, y)))
+        }
+        _ => same(),
+    }
+}
+
 /// Replace the refs of a line (each with its resolved text).
 pub fn substitute(line: &str, refs: &[Ref], with: &[String]) -> String {
     let mut out = String::with_capacity(line.len());
@@ -209,6 +238,28 @@ pub fn substitute(line: &str, refs: &[Ref], with: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_after_a_name_only_choose_among_equals() {
+        let h = |l: &str| hint(l);
+        assert_eq!(
+            h("click @\"nút Mở\" 512,300 right"),
+            ("click @\"nút Mở\" right".into(), Some((512.0, 300.0)))
+        );
+        assert_eq!(
+            h("type @\"ô Tên\" 10,20 \"a, b\""),
+            ("type @\"ô Tên\" \"a, b\"".into(), Some((10.0, 20.0)))
+        );
+        for l in [
+            "click @\"nút Mở\" double",
+            "drag @\"a\" 5,6",
+            "scroll @\"a\" -3",
+            "click 5,6",
+            "type @\"a\" \"1,2\"",
+        ] {
+            assert_eq!(h(l), (l.to_string(), None));
+        }
+    }
 
     #[test]
     fn misheard_names_still_match() {

@@ -10,6 +10,8 @@ pub mod clipboard;
 #[cfg(windows)]
 pub mod desktop;
 #[cfg(windows)]
+pub mod dialog;
+#[cfg(windows)]
 pub mod exec;
 #[cfg(windows)]
 pub mod focus;

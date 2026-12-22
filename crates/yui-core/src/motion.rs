@@ -66,12 +66,51 @@ pub fn ease(u: f64) -> f64 {
     (1.0 - (1.0 + 7.0 * u) * (-7.0 * u).exp()) / (1.0 - 8.0 * (-7.0f64).exp())
 }
 
+/// The ease while a button is held: even at both ends, so what is dragged
+/// is not torn away at the start nor flung past the end.
+pub fn ease_drag(u: f64) -> f64 {
+    (1.0 - (u.clamp(0.0, 1.0) * std::f64::consts::PI).cos()) / 2.0
+}
+
+/// What to do about a pointer that should be at its goal by now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    There,
+    /// Windows has not moved it yet: look again.
+    Wait,
+    /// Still off: ask once more.
+    Nudge,
+    /// It will not get there (held in an area, or somebody holds it).
+    GiveUp,
+}
+
+/// How long the pointer may take to be exactly where it was sent.
+pub const SETTLE_MS: f64 = 300.0;
+/// How long Windows gets to carry out one request before the next.
+const NUDGE_EVERY_MS: f64 = 24.0;
+
+/// `off`: pixels from the goal; `waited`: since the flight ended;
+/// `asked`: since the pointer was last sent there.
+pub fn settle(off: i32, waited: f64, asked: f64) -> Settle {
+    if off == 0 {
+        Settle::There
+    } else if waited >= SETTLE_MS {
+        Settle::GiveUp
+    } else if asked >= NUDGE_EVERY_MS {
+        Settle::Nudge
+    } else {
+        Settle::Wait
+    }
+}
+
 /// One flight in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flight {
     pub from: (f64, f64),
     pub to: (f64, f64),
     pub duration_ms: f64,
+    /// A button is held on the way.
+    pub drag: bool,
 }
 
 impl Flight {
@@ -85,7 +124,12 @@ impl Flight {
             let points = px / scale.max(0.5);
             flight_ms(points, speed.points_per_sec()).max(MIN_FLIGHT_MS)
         };
-        Flight { from, to, duration_ms }
+        Flight {
+            from,
+            to,
+            duration_ms,
+            drag: false,
+        }
     }
 
     /// Position after `elapsed_ms`.
@@ -93,7 +137,8 @@ impl Flight {
         if self.duration_ms <= 0.0 {
             return self.to;
         }
-        let e = ease(elapsed_ms / self.duration_ms);
+        let u = elapsed_ms / self.duration_ms;
+        let e = if self.drag { ease_drag(u) } else { ease(u) };
         (
             self.from.0 + (self.to.0 - self.from.0) * e,
             self.from.1 + (self.to.1 - self.from.1) * e,
@@ -129,6 +174,25 @@ pub fn pixel(p: (f64, f64)) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_starts_and_lands_gently() {
+        assert_eq!((ease_drag(0.0), ease_drag(1.0)), (0.0, 1.0));
+        assert!((ease_drag(0.5) - 0.5).abs() < 1e-9);
+        // Slower off the mark than a bare move, and never backwards.
+        assert!(ease_drag(0.1) < ease(0.1) / 2.0);
+        assert!((1..=100).all(|i| ease_drag(i as f64 / 100.0) > ease_drag((i - 1) as f64 / 100.0)));
+    }
+
+    #[test]
+    fn a_press_waits_for_the_exact_pixel() {
+        assert_eq!(settle(0, 0.0, 0.0), Settle::There);
+        assert_eq!(settle(0, 999.0, 999.0), Settle::There);
+        assert_eq!(settle(1, 5.0, 5.0), Settle::Wait);
+        assert_eq!(settle(1, 40.0, 30.0), Settle::Nudge);
+        assert_eq!(settle(400, 10.0, 2.0), Settle::Wait);
+        assert_eq!(settle(1, SETTLE_MS, 2.0), Settle::GiveUp);
+    }
 
     #[test]
     fn matches_the_design_table() {

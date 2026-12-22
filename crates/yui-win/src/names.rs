@@ -30,12 +30,16 @@ pub struct Names {
     pub hits: Vec<Passage>,
     /// Lines of text in the asked box.
     pub lines: Vec<Passage>,
+    /// What is at the asked point, from the innermost thing outwards.
+    pub under: Vec<Node>,
 }
 
 struct Ask {
     w: Win,
     words: Option<Words>,
     near: Option<Rect>,
+    /// Only what is at this point of the desktop; the window is not read.
+    at: Option<(i32, i32)>,
     back: Sender<Names>,
 }
 
@@ -53,7 +57,9 @@ impl Finder {
             let mut u: Option<Uia> = uia::init_com().and_then(|_| Uia::new()).ok();
             while let Ok(a) = rx.recv() {
                 let mut out = Names::default();
-                if let Some(u) = u.as_mut()
+                if let (Some(u), Some((x, y))) = (u.as_ref(), a.at) {
+                    out.under = u.at(x, y);
+                } else if let Some(u) = u.as_mut()
                     && let Ok(roots) = u.read(a.w)
                 {
                     if let Some(t) = &a.words {
@@ -75,11 +81,37 @@ impl Finder {
     /// still busy with the last question). A zero `wait` only wakes the
     /// app's accessibility, which browsers build on the first question.
     pub fn ask(&self, w: Win, words: Option<Words>, near: Option<Rect>, wait: Duration) -> Option<Names> {
+        self.send(w, words, near, None, wait)
+    }
+
+    /// What is at a point of the desktop.
+    pub fn at(&self, x: i32, y: i32, wait: Duration) -> Option<Vec<Node>> {
+        self.send(Win(0), None, None, Some((x, y)), wait).map(|n| n.under)
+    }
+
+    fn send(
+        &self,
+        w: Win,
+        words: Option<Words>,
+        near: Option<Rect>,
+        at: Option<(i32, i32)>,
+        wait: Duration,
+    ) -> Option<Names> {
         if self.busy.swap(true, Ordering::SeqCst) {
             return None;
         }
         let (back, rx) = mpsc::channel();
-        if self.tx.send(Ask { w, words, near, back }).is_err() {
+        if self
+            .tx
+            .send(Ask {
+                w,
+                words,
+                near,
+                at,
+                back,
+            })
+            .is_err()
+        {
             return None;
         }
         if wait.is_zero() {

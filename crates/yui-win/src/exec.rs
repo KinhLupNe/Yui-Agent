@@ -24,14 +24,16 @@ use crate::overlay;
 use crate::shell;
 use crate::state::{self, Control, Halt, PillKind};
 use crate::uia::{self, Uia};
+use yui_core::aim;
 use yui_core::command::{Button, Command, Line, Target};
-use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE};
+use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE, Rect};
 use yui_core::draw::Shape;
 use yui_core::gate::{self, Risk};
 use yui_core::log::{Event, Log, Space, Stage};
 use yui_core::motion::{Flight, Speed};
 use yui_core::place::Place;
 use yui_core::table::{self, Element};
+use yui_core::trace::{self, Lane};
 use yui_core::typing::{self, Method};
 use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
 
@@ -178,6 +180,26 @@ pub struct Session {
     last_action: Option<Instant>,
     /// The element an `X,Y` target was pulled onto, for the report.
     snapped: Option<u32>,
+    /// What the next pointer line is meant for, checked once the pointer
+    /// is there and nothing is pressed yet.
+    meant: Option<Meant>,
+    /// The last flight, for the press marks.
+    arrived: Option<Arrived>,
+}
+
+/// A flight that is over: where it was sent, where it ended.
+struct Arrived {
+    to: (i32, i32),
+    at: (i32, i32),
+    took: Duration,
+}
+
+/// A thing chosen by its name: how to know it again under the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Meant {
+    pub name: String,
+    /// Its frame when it was found (physical pixels).
+    pub rect: Rect,
 }
 
 /// How one line ended.
@@ -234,6 +256,8 @@ impl Session {
             eyes_error: None,
             last_action: None,
             snapped: None,
+            meant: None,
+            arrived: None,
         })
         .map(|mut s| {
             s.watch();
@@ -492,6 +516,37 @@ impl Session {
         self.pending_confirm = Some(what);
     }
 
+    /// Say what the next pointer line is meant for.
+    pub fn mean(&mut self, what: Option<Meant>) {
+        self.meant = what;
+    }
+
+    /// The screen can change while the pointer flies: just before a press,
+    /// the thing under it must still be the one that was chosen.
+    fn still_there(&self, at: (i32, i32)) -> Result<(), String> {
+        let Some(m) = &self.meant else { return Ok(()) };
+        let under = self.uia.at(at.0, at.1);
+        let close = |a: &Rect, b: &Rect| {
+            (a.x - b.x).abs() + (a.y - b.y).abs() + (a.right() - b.right()).abs() + (a.bottom() - b.bottom()).abs() <= 8
+        };
+        let name = aim::plain(&m.name);
+        if under.is_empty()
+            || name.is_empty()
+            || under
+                .iter()
+                .any(|n| close(&n.rect, &m.rect) || aim::plain(&n.name).contains(&name))
+        {
+            return Ok(());
+        }
+        let now = aim::under(&under)
+            .map(|n| format!("{} \"{}\"", aim::sort_name(n.role), n.name))
+            .unwrap_or_else(|| "thứ khác".into());
+        Err(format!(
+            "chuột tới nơi thì dưới nó là {now}, không còn là \"{}\": màn hình vừa đổi, nên chưa bấm. Nhìn hình mới rồi gọi tên lại",
+            m.name
+        ))
+    }
+
     /// Run one line, with the safety gate.
     pub fn step(&mut self, line: &Line) -> Step {
         self.line_no = line.number;
@@ -725,7 +780,10 @@ impl Session {
             }
         };
         if !self.desk.on_screen(p.0, p.1) {
-            return Err(format!("{t} ở {:.0},{:.0} nằm ngoài mọi màn hình", p.0, p.1));
+            return Err(format!(
+                "{t} ở {:.0},{:.0} nằm ngoài mọi màn hình; chỉ lại trong khung hình đang thấy",
+                p.0, p.1
+            ));
         }
         Ok(((p.0.round() as i32, p.1.round() as i32), e))
     }
@@ -733,11 +791,15 @@ impl Session {
     /// The Frame Fence (design 4.5), checked before every action.
     fn fence(&self, element: Option<&Element>) -> Result<(), String> {
         if desktop::desktop() != self.desk {
-            return Err("màn hình vừa đổi bố cục, độ phân giải hoặc scale".into());
+            return Err("màn hình vừa đổi bố cục, độ phân giải hoặc tỉ lệ; nhìn hình mới rồi chỉ lại".into());
         }
         let fg = focus::foreground();
         if fg != self.target && focus::pid_of(fg) != focus::pid_of(self.target) {
-            return Err(format!("cửa sổ đang focus đã đổi sang \"{}\"", focus::title(fg)));
+            return Err(format!(
+                "cửa sổ ở trên cùng đã đổi sang \"{0}\". Làm trong cửa sổ đó, hoặc đưa cửa sổ cũ lên lại: window \"{1}\" front",
+                focus::title(fg),
+                focus::title(self.target)
+            ));
         }
         if fg != self.target {
             focus::check_access(fg)?;
@@ -755,7 +817,8 @@ impl Session {
         if matches!(t, Target::Image { .. }) {
             self.snapped = e.as_ref().map(|e| e.id);
         }
-        let job = mover::launch(&self.desk, to, speed);
+        let t0 = Instant::now();
+        let job = mover::launch(&self.desk, to, speed, input::left_held());
         self.emit(
             Stage::FlightStart,
             Some((to.0 as f64, to.1 as f64)),
@@ -772,6 +835,11 @@ impl Session {
             None,
         );
         fenced?;
+        self.arrived = Some(Arrived {
+            to,
+            at,
+            took: t0.elapsed(),
+        });
         Ok((at, e))
     }
 
@@ -790,6 +858,34 @@ impl Session {
             overlay::clicked();
         }
         Ok(())
+    }
+
+    /// The stages of a press in the flow log: a miss shows where it was.
+    fn marks(&mut self, what: &str, looked: Duration, pressed: Duration) {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let way = match self.arrived.take() {
+            Some(Arrived { to, at, took }) => format!(
+                "muốn tới {},{}; tới {},{} sau {:.0} ms; ",
+                to.0,
+                to.1,
+                at.0,
+                at.1,
+                ms(took)
+            ),
+            None => String::new(),
+        };
+        trace::hop(
+            Lane::Input,
+            Lane::Input,
+            what,
+            Some(ms(looked) + ms(pressed)),
+            None,
+            &format!(
+                "{way}kiểm lại thứ dưới chuột {:.0} ms; nhấn và nhả {:.0} ms",
+                ms(looked),
+                ms(pressed)
+            ),
+        );
     }
 
     fn line(&mut self, cmd: &Command) -> Result<Report, Fail> {
@@ -824,7 +920,13 @@ impl Session {
                     self.fence(None)?;
                 }
                 baseline(self, None, expect);
+                // Last look, after everything that takes time.
+                let t0 = Instant::now();
+                self.still_there(desktop::cursor())?;
+                let looked = t0.elapsed();
+                let t0 = Instant::now();
                 self.click_here(*button, *double)?;
+                self.marks("cú bấm", looked, t0.elapsed());
             }
             Command::Move { target } => {
                 self.fly_to(*target, speed)?;
@@ -847,16 +949,20 @@ impl Session {
                     && !clip.contains(dest.0 as f64, dest.1 as f64)
                 {
                     return Err(Fail::Error(
-                        "đích kéo thả nằm ngoài vùng chuột bị giam (ClipCursor)".into(),
+                        "chỗ thả nằm ngoài vùng một app đang giam chuột; thoát chế độ đó của app hoặc thả trong cửa sổ của nó".into(),
                     ));
                 }
                 if focus::mouse_captured() {
                     return Err(Fail::Error(
-                        "một cửa sổ đang giữ chuột (mouse capture), không kéo thả".into(),
+                        "một cửa sổ đang giữ chuột nên chưa kéo; đợi nó nhả (đóng menu đang mở, hoặc press Esc) rồi kéo lại".into(),
                     ));
                 }
                 input::modifier_guard()?;
                 baseline(self, None, expect);
+                let t0 = Instant::now();
+                self.still_there(desktop::cursor())?;
+                let looked = t0.elapsed();
+                self.marks("bắt đầu kéo", looked, Duration::ZERO);
                 self.effect = true;
                 input::button(Button::Left, true, desktop::cursor())?;
                 sleep_checked(60)?;
@@ -1023,7 +1129,7 @@ impl Session {
                     a.chars().skip(n.saturating_sub(text.chars().count() + 10)).collect()
                 };
                 return Err(Fail::Error(format!(
-                    "chữ gõ ra không khớp. Mong muốn \"{text}\", ô đang có \"...{tail}\"{}",
+                    "chữ gõ ra không khớp. Mong muốn \"{text}\", ô đang có \"...{tail}\"{}. Xem lại chữ trong ô, sửa phần sai rồi mới làm tiếp",
                     if self.ime {
                         " (bộ gõ tiếng Việt đang chạy, có thể nó đã sửa chữ)"
                     } else {
@@ -1105,7 +1211,7 @@ impl Session {
         for step in typing::plan(text) {
             if step.check {
                 if focus::foreground() != window {
-                    return Err(Fail::Error("cửa sổ đích mất focus giữa lúc gõ, đã dừng".into()));
+                    return Err(Fail::Error("ô đang gõ mất focus giữa chừng nên Yui dừng; chữ có thể mới gõ được một phần. Nhìn lại trong ô có gì rồi gõ tiếp phần thiếu: type @\"ô ...\" \"...\"".into()));
                 }
                 input::modifier_guard()?;
                 latency = focus::latency_ms(window);

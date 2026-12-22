@@ -36,11 +36,12 @@ impl Kind {
         use role::*;
         match self {
             Kind::Button => matches!(r, BUTTON | SPLIT_BUTTON),
-            Kind::Field => matches!(r, EDIT | COMBO_BOX | SPINNER | DOCUMENT),
+            Kind::Field => matches!(r, EDIT | COMBO_BOX | SPINNER | DOCUMENT | DATA_ITEM),
             Kind::Tab => r == TAB_ITEM,
             Kind::Link => r == HYPERLINK,
             Kind::Menu => matches!(r, MENU_ITEM | LIST_ITEM | TREE_ITEM),
-            Kind::Check => matches!(r, CHECK_BOX | RADIO_BUTTON),
+            // Windows calls an on/off switch a button.
+            Kind::Check => matches!(r, CHECK_BOX | RADIO_BUTTON | BUTTON),
             Kind::Icon => matches!(r, BUTTON | IMAGE | LIST_ITEM | SPLIT_BUTTON | HYPERLINK),
             Kind::Line | Kind::Words | Kind::Passage => {
                 matches!(r, TEXT | HYPERLINK | HEADER_ITEM | LIST_ITEM | DATA_ITEM)
@@ -52,7 +53,15 @@ impl Kind {
 
 /// Words that say what sort of thing (as written, lower case). The longest
 /// match is tried first.
-const KINDS: [(&str, Kind); 40] = [
+const KINDS: [(&str, Kind); 48] = [
+    ("nút gạt", Kind::Check),
+    ("nút chọn", Kind::Check),
+    ("nút tròn", Kind::Check),
+    ("công tắc", Kind::Check),
+    ("ô chọn", Kind::Check),
+    ("radio", Kind::Check),
+    ("cột", Kind::Any),
+    ("hàng", Kind::Any),
     ("cụm từ", Kind::Words),
     ("word", Kind::Words),
     ("dòng tiêu đề", Kind::Line),
@@ -227,20 +236,24 @@ pub struct Node {
     pub name: String,
     pub rect: Rect,
     pub enabled: bool,
+    /// Row and column, for a cell of a grid.
+    pub grid: Option<(i32, i32)>,
 }
 
-/// The tree as a flat list: named, on screen, never a password field.
+/// The tree as a flat list: named (or a cell), on screen, never a password
+/// field.
 pub fn flatten(roots: &[RawNode]) -> Vec<Node> {
     let mut out = Vec::new();
     let mut stack: Vec<(&RawNode, bool)> = roots.iter().rev().map(|r| (r, false)).collect();
     while let Some((n, secret)) = stack.pop() {
         let secret = secret || n.password;
-        if !secret && !n.offscreen && n.rect.w > 2 && n.rect.h > 2 && !n.name.trim().is_empty() {
+        if !secret && !n.offscreen && n.rect.w > 2 && n.rect.h > 2 && (n.grid.is_some() || !n.name.trim().is_empty()) {
             out.push(Node {
                 role: n.role,
                 name: n.name.trim().to_string(),
                 rect: n.rect,
                 enabled: n.enabled,
+                grid: n.grid,
             });
         }
         stack.extend(n.children.iter().rev().map(|c| (c, secret)));
@@ -337,12 +350,80 @@ fn same_spot(a: Rect, b: Rect) -> bool {
 const ENOUGH: i32 = 70;
 const LEAD: i32 = 5;
 
+/// "B20" as (column, row), both from 1.
+pub fn address(name: &str) -> Option<(i32, i32)> {
+    let name = name.trim().replace('$', "");
+    let at = name.find(|c: char| c.is_ascii_digit())?;
+    let (col, row) = name.split_at(at);
+    if col.is_empty() || col.len() > 3 || !col.bytes().all(|b| b.is_ascii_alphabetic()) || row.len() > 7 {
+        return None;
+    }
+    let c = col
+        .bytes()
+        .fold(0, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A') as i32 + 1);
+    Some((c, row.parse().ok().filter(|r| *r > 0)?))
+}
+
+/// The cell at an address, in any app that shows a grid: by the name the
+/// app gives it, else by its row and column. Some grids count their header
+/// row and column (then row 0 is named A, B, C), some do not.
+fn cell(name: &str, nodes: &[Node]) -> Option<usize> {
+    let (c, r) = address(name)?;
+    let cells = || nodes.iter().enumerate().filter(|(_, n)| n.grid.is_some());
+    let plain = name.trim().replace('$', "");
+    if let Some((i, _)) = cells().find(|(_, n)| n.name.eq_ignore_ascii_case(&plain)) {
+        return Some(i);
+    }
+    let headed = cells().any(|(_, n)| {
+        n.grid.is_some_and(|(row, col)| {
+            row == 0 && col > 0 && n.name.len() < 3 && address(&format!("{}1", n.name)).is_some_and(|a| a.0 == col)
+        })
+    });
+    let want = if headed { (r, c) } else { (r - 1, c - 1) };
+    cells().find(|(_, n)| n.grid == Some(want)).map(|(i, _)| i)
+}
+
+/// What a person would say is under a point: the smallest thing there with
+/// a name. `under` goes from the innermost thing outwards.
+pub fn under(under: &[Node]) -> Option<&Node> {
+    under
+        .iter()
+        .find(|n| !container(n.role) && !n.name.is_empty() && (actionable(n.role) || n.grid.is_some()))
+        .or_else(|| under.iter().find(|n| !container(n.role) && !n.name.is_empty()))
+}
+
+/// The sort of a thing in the user's language, for what Yui reports.
+pub fn sort_name(r: i32) -> &'static str {
+    use role::*;
+    match r {
+        BUTTON | SPLIT_BUTTON => "nút",
+        EDIT | COMBO_BOX | SPINNER | DATA_ITEM => "ô",
+        TAB_ITEM => "tab",
+        HYPERLINK => "link",
+        MENU_ITEM => "mục menu",
+        LIST_ITEM | TREE_ITEM => "mục",
+        CHECK_BOX => "ô chọn",
+        RADIO_BUTTON => "nút chọn",
+        IMAGE => "hình",
+        TEXT => "chữ",
+        _ => "chỗ",
+    }
+}
+
 /// The one named thing the request means. None when nothing carries the
 /// name, or two different things answer it equally well: then the picture
 /// decides, and [`refine`] measures what it chose.
 pub fn pick(a: &Ask, nodes: &[Node]) -> Option<usize> {
+    pick_near(a, nodes, None)
+}
+
+/// The same; of several equal answers the one nearest to `hint`.
+pub fn pick_near(a: &Ask, nodes: &[Node], hint: Option<(f64, f64)>) -> Option<usize> {
     if a.name.is_empty() {
         return None;
+    }
+    if let Some(i) = cell(&a.name, nodes) {
+        return Some(i);
     }
     let mut hits: Vec<(i32, usize)> = nodes
         .iter()
@@ -357,7 +438,16 @@ pub fn pick(a: &Ask, nodes: &[Node]) -> Option<usize> {
         .iter()
         .any(|&(s, i)| top - s < LEAD && !same_spot(nodes[first].rect, nodes[i].rect));
     if rival {
-        return None;
+        let (x, y) = hint?;
+        let far = |i: usize| {
+            let (cx, cy) = nodes[i].rect.center();
+            (cx - x).hypot(cy - y)
+        };
+        return hits
+            .iter()
+            .filter(|(s, _)| top - s < LEAD)
+            .map(|(_, i)| *i)
+            .min_by(|a, b| far(*a).total_cmp(&far(*b)));
     }
     // Of the same thing listed twice, the part to click, or the text itself.
     hits.iter()
@@ -466,6 +556,7 @@ mod tests {
             name: name.into(),
             rect: Rect { x, y, w, h },
             enabled: true,
+            grid: None,
         }
     }
 
@@ -477,6 +568,8 @@ mod tests {
     #[test]
     fn a_request_splits_into_sort_name_and_place() {
         assert_eq!(named("nút Lưu"), (Kind::Button, "Lưu".into()));
+        assert_eq!(named("nút gạt Âm bàn phím"), (Kind::Check, "Âm bàn phím".into()));
+        assert_eq!(named("cột A"), (Kind::Any, "A".into()));
         assert_eq!(
             named("nút Lưu tất cả trong Notepad"),
             (Kind::Button, "Lưu tất cả".into())
@@ -587,6 +680,64 @@ mod tests {
     }
 
     #[test]
+    fn of_two_equal_names_the_hint_chooses() {
+        let two = [
+            n(role::BUTTON, "Mở", 100, 100, 60, 30),
+            n(role::BUTTON, "Mở", 100, 500, 60, 30),
+        ];
+        assert_eq!(pick(&ask("nút Mở"), &two), None);
+        assert_eq!(pick_near(&ask("nút Mở"), &two, Some((140.0, 480.0))), Some(1));
+        assert_eq!(pick_near(&ask("nút Mở"), &two, Some((90.0, 90.0))), Some(0));
+    }
+
+    #[test]
+    fn a_cell_is_found_in_any_grid() {
+        assert_eq!(address("A1"), Some((1, 1)));
+        assert_eq!(address("$aa$20"), Some((27, 20)));
+        assert_eq!(address("F1000000000"), None);
+        assert_eq!(address("Q3 revenue"), None);
+        let c = |name: &str, row, col| Node {
+            grid: Some((row, col)),
+            ..n(role::DATA_ITEM, name, col * 80, row * 24, 80, 24)
+        };
+        // Excel: cells named by address, a header row inside the grid.
+        let sheet = [
+            c("A", 0, 1),
+            c("B", 0, 2),
+            c("A1", 1, 1),
+            c("B1", 1, 2),
+            c("A10", 10, 1),
+        ];
+        assert_eq!(pick(&ask("ô A1"), &sheet), Some(2));
+        assert_eq!(pick(&ask("ô b1 của bảng tính"), &sheet), Some(3));
+        // The same with cells named by what they hold.
+        let filled = [
+            c("A", 0, 1),
+            c("B", 0, 2),
+            c("Tên", 1, 1),
+            c("Giá", 1, 2),
+            c("B2", 5, 1),
+            c("", 2, 2),
+        ];
+        assert_eq!(pick(&ask("ô B1"), &filled), Some(3));
+        // A grid that does not count headers.
+        let list = [c("a.txt", 0, 0), c("3 KB", 0, 1), c("b.txt", 1, 0), c("9 KB", 1, 1)];
+        assert_eq!(pick(&ask("ô B2"), &list), Some(3));
+        assert_eq!(pick(&ask("ô D9"), &list), None);
+    }
+
+    #[test]
+    fn what_is_under_a_point_has_a_name() {
+        let w = [
+            n(role::TEXT, "Lưu", 10, 10, 20, 10),
+            n(role::BUTTON, "Lưu", 0, 0, 60, 30),
+            n(role::PANE, "Thanh công cụ", 0, 0, 900, 40),
+        ];
+        assert_eq!(under(&w).map(|n| n.role), Some(role::BUTTON));
+        assert_eq!(under(&w[2..]), None);
+    }
+
+    #[test]
     fn words_compare_without_case_accents_or_line_breaks() {
         assert_eq!(plain("Hà Nội  mở\nthêm "), plain("HÀ NỘI mở thêm"));
         assert_ne!(plain("lpha one"), plain("Alpha one"));
@@ -665,6 +816,7 @@ mod tests {
             password,
             dialog: false,
             value: None,
+            grid: None,
             children: Vec::new(),
         };
         let got = flatten(&[

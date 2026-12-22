@@ -1,8 +1,8 @@
 //! The drawing board window (design 7.3, phase 6). The board itself lives
 //! here, in the bar, so it works in every mode: the person draws on it with
 //! the mouse (board.js), and Yui draws on it through yui.exe, which prints
-//! `B ...` lines with places in physical screen pixels. The bar turns those
-//! into board units, draws, and tells yui.exe what is on the board.
+//! `B ...` lines in board units. The bar draws them and tells yui.exe what is
+//! on the board, once for every line.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use yui_core::art::Canvas;
 use yui_core::board::{self, Board, BoardSurface, Fit};
-use yui_core::command::{Command, parse_line};
 use yui_core::frame::{self, Rgb};
 
 #[derive(Default)]
@@ -198,36 +197,19 @@ pub fn from_yui(app: &AppHandle, rest: &str) {
             load(app, arg).unwrap_or_else(|e| format!("lỗi: {e}"))
         }
         "list" => format!("các bảng đã lưu: {}", files().join(", ")),
-        "draw" => draw_physical(app, arg),
+        "draw" => draw_units(app, arg),
         _ => return,
     };
     changed(app, &note);
 }
 
-/// A draw line in physical screen pixels, put on the board.
-fn draw_physical(app: &AppHandle, line: &str) -> String {
-    let Some((vx, vy, vw, vh)) = view(app) else {
-        return "lỗi: bảng vẽ chưa hiện trên màn hình (board open trước)".into();
-    };
-    let k = board::W / vw.max(1.0);
-    let ky = board::H / vh.max(1.0);
-    let f = move |x: f64, y: f64| ((x - vx) * k, (y - vy) * ky);
-    let cmd = match parse_line(line) {
-        Ok(c) => c,
-        Err(e) => return format!("lỗi: {e}"),
-    };
-    let units = match cmd {
-        Command::Draw(s) => match s.mapped(&f, k) {
-            Some(s) => s.to_string(),
-            None => return format!("lỗi: bảng vẽ không có #N ({line})"),
-        },
-        Command::Edit(e) => e.mapped(&f).to_string(),
-        Command::Erase { id } => format!("erase @{id}"),
-        Command::Clear => "clear".into(),
-        other => return format!("lỗi: bảng vẽ không nhận \"{}\"", other.verb()),
-    };
+/// A draw line in board units, put on the board.
+fn draw_units(app: &AppHandle, line: &str) -> String {
+    if !OPEN.load(Ordering::SeqCst) {
+        return "lỗi: bảng vẽ chưa mở; gọi board op open trước rồi vẽ lại".into();
+    }
     let b = app.state::<Boards>();
-    let r = b.board.lock().unwrap().apply(&units);
+    let r = b.board.lock().unwrap().apply(line);
     match r {
         Ok(r) => r,
         Err(e) => format!("lỗi: {e}"),

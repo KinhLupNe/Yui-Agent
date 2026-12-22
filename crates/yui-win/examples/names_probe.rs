@@ -3,6 +3,7 @@
 //!   names_probe find  <title part> <button name> <text> [rounds]
 //!   names_probe text  <title part> <text>...
 //!   names_probe place <title part>
+//!   names_probe at    <x> <y>        what is under a point (names cut short)
 //!
 //! The title part must match exactly one open window, so a window that was
 //! not meant is never read or moved. No mouse, no keyboard. Rectangles are
@@ -58,6 +59,7 @@ mod probe {
             ["find", part, button, text] => find(window(part)?, button, text, 5),
             ["find", part, button, text, n] => find(window(part)?, button, text, n.parse().unwrap_or(5)),
             ["text", part, ref texts @ ..] if !texts.is_empty() => written(window(part)?, texts),
+            ["at", x, y] => under(x.parse().unwrap_or(0), y.parse().unwrap_or(0)),
             ["place", part] => moves(window(part)?),
             _ => Err("names_probe find <title part> <button> <text> [rounds] | text <title part> <text>... | place <title part>".into()),
         }
@@ -156,6 +158,21 @@ mod probe {
                 a.bottom().max(r.bottom()),
             )
         })
+    }
+
+    fn under(x: i32, y: i32) -> Result<(), String> {
+        let f = Finder::start();
+        for i in 1..=3 {
+            let t = Instant::now();
+            let n = f.at(x, y, PATIENT).ok_or("no answer in 10 s")?;
+            timed(&format!("round {i} at {x},{y}"), t);
+            for e in &n {
+                let name: String = e.name.chars().take(12).collect();
+                println!("  role {} \"{name}\" grid {:?} at {}", e.role, e.grid, show(e.rect));
+            }
+            println!("  → {:?}", aim::under(&n).map(|e| (aim::sort_name(e.role), e.rect)));
+        }
+        Ok(())
     }
 
     fn moves(w: Win) -> Result<(), String> {

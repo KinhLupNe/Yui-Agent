@@ -18,12 +18,13 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Line, TextUnit_Paragraph, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_TabItemControlTypeId,
-    UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    TextUnit_Line, TextUnit_Paragraph, TreeScope_Element, TreeScope_Subtree, UIA_AppBarControlTypeId,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GridItemColumnPropertyId, UIA_GridItemRowPropertyId, UIA_HyperlinkControlTypeId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsGridItemPatternAvailablePropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID,
+    UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, IsWindowVisible};
 use windows::core::{BOOL, BSTR};
@@ -69,6 +70,8 @@ pub fn init_com() -> Result<(), String> {
 pub struct Uia {
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// The same properties of one element, without what is under it.
+    point: IUIAutomationCacheRequest,
     /// Live elements of the last read, by `RawNode::handle`.
     store: Vec<IUIAutomationElement>,
 }
@@ -101,6 +104,15 @@ impl Uia {
             }
             // Older systems refuse IsDialog; menus and #32770 still tell.
             let _ = cache.AddProperty(UIA_IsDialogPropertyId);
+            for id in [
+                UIA_IsGridItemPatternAvailablePropertyId,
+                UIA_GridItemRowPropertyId,
+                UIA_GridItemColumnPropertyId,
+            ] {
+                let _ = cache.AddProperty(id);
+            }
+            let point = cache.Clone().map_err(err("cache request"))?;
+            point.SetTreeScope(TreeScope_Element).map_err(err("tree scope"))?;
             cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
@@ -108,6 +120,7 @@ impl Uia {
             Ok(Uia {
                 uia,
                 cache,
+                point,
                 store: Vec::new(),
             })
         }
@@ -119,6 +132,51 @@ impl Uia {
             .ok()
             .and_then(|v| bool::try_from(&v).ok())
             .unwrap_or(false)
+    }
+
+    fn grid_of(e: &IUIAutomationElement) -> Option<(i32, i32)> {
+        let n = |id| {
+            // SAFETY: a cached read on an element of this client.
+            let v = unsafe { e.GetCachedPropertyValue(id) }.ok()?;
+            i32::try_from(&v).ok()
+        };
+        if !Self::cached_bool(e, UIA_IsGridItemPatternAvailablePropertyId) {
+            return None;
+        }
+        Some((n(UIA_GridItemRowPropertyId)?, n(UIA_GridItemColumnPropertyId)?))
+    }
+
+    /// What is at a point of the desktop, from the innermost thing out to
+    /// its window. Quick: only the way up is read, not the whole window.
+    pub fn at(&self, x: i32, y: i32) -> Vec<aim::Node> {
+        let mut out = Vec::new();
+        // SAFETY: reads on live elements; every failure ends the walk.
+        unsafe {
+            let Ok(walker) = self.uia.ControlViewWalker() else {
+                return out;
+            };
+            let mut e = self.uia.ElementFromPointBuildCache(POINT { x, y }, &self.point).ok();
+            for _ in 0..12 {
+                let Some(now) = e else { break };
+                let role = now.CachedControlType().map(|c| c.0).unwrap_or(0);
+                let r = now.CachedBoundingRectangle().unwrap_or_default();
+                out.push(aim::Node {
+                    role,
+                    name: now
+                        .CachedName()
+                        .map(|s| s.to_string().trim().to_string())
+                        .unwrap_or_default(),
+                    rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+                    enabled: now.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                    grid: Self::grid_of(&now),
+                });
+                if role == role::WINDOW {
+                    break;
+                }
+                e = walker.GetParentElementBuildCache(&now, &self.point).ok();
+            }
+        }
+        out
     }
 
     fn value_of(e: &IUIAutomationElement) -> Option<String> {
@@ -149,6 +207,7 @@ impl Uia {
                 password,
                 dialog: Self::cached_bool(e, UIA_IsDialogPropertyId),
                 value: None,
+                grid: Self::grid_of(e),
                 children: Vec::new(),
             };
             self.store.push(e.clone());

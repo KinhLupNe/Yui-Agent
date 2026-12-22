@@ -171,7 +171,7 @@ pub fn check_access(w: Win) -> Result<(), String> {
     };
     if elevated {
         return Err(format!(
-            "cửa sổ \"{}\" chạy quyền Admin/UAC, Yui (quyền thường) không gửi input vào được",
+            "cửa sổ \"{}\" chạy quyền quản trị nên Yui không bấm hay gõ vào được. Nói với người dùng và nhờ họ tự làm bước này",
             title(w)
         ));
     }
@@ -325,7 +325,11 @@ pub fn focus(w: Win) -> Result<(), String> {
     if foreground() == w {
         Ok(())
     } else {
-        Err(format!("không đưa được \"{}\" lên trước, Windows từ chối", title(w)))
+        Err(format!(
+            "không đưa được \"{}\" lên trước (đang có \"{}\" ở trên); xử lý cửa sổ ở trên trước rồi gọi lại",
+            title(w),
+            title(foreground())
+        ))
     }
 }
 

@@ -556,6 +556,7 @@ mod tests {
                 h: 30,
             },
             enabled: true,
+            grid: None,
         };
         let (v, n) = settle(&shape("box 94 96 90 40 \"đây\""), std::slice::from_ref(&node), &[]).unwrap();
         assert_eq!(

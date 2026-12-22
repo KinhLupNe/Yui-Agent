@@ -142,6 +142,8 @@ pub struct RawNode {
     /// The field's value; `yui-win` never reads it for a password field,
     /// and the table drops it again under one.
     pub value: Option<String>,
+    /// Row and column, for a cell of a grid (a spreadsheet, a file list).
+    pub grid: Option<(i32, i32)>,
     pub children: Vec<RawNode>,
 }
 

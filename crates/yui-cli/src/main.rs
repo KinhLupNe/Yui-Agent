@@ -77,6 +77,8 @@ struct Args {
     before: Option<String>,
     keep: bool,
     bar: bool,
+    draw: bool,
+    expect: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -86,6 +88,8 @@ fn parse_args() -> Result<Args, String> {
     while let Some(s) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} cần một giá trị"));
         match s.as_str() {
+            "--draw" => a.draw = true,
+            "--expect" => a.expect = Some(val("--expect")?),
             "--target" => a.target = Some(val("--target")?),
             "--hwnd" => {
                 let v = val("--hwnd")?;
@@ -173,6 +177,8 @@ fn main() -> ExitCode {
         "listen" => listen::main(&args),
         #[cfg(windows)]
         "live" => live::main(&args),
+        #[cfg(windows)]
+        "hands" => live::hands_once(&args),
         #[cfg(not(windows))]
         "listen" | "live" => platform::main(&args),
         "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),
