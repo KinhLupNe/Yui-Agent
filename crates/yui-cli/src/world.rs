@@ -22,7 +22,7 @@ use yui_win::state::{self, Control};
 use yui_win::uia::Reading;
 use yui_win::{desktop, dialog as front_dialog, hook};
 
-use crate::hands::{AT_WAIT, FromHands, Hands, MEASURE_WAIT, own_window, patch_changed, ruler};
+use crate::hands::{AT_WAIT, FromHands, Hands, MEASURE_WAIT, not_a_target, own_window, patch_changed, ruler};
 
 /// The one clock of the ledger and of everything written into it.
 pub fn clock() -> Ms {
@@ -48,6 +48,8 @@ pub struct Left {
     text: Option<(String, String)>,
     /// The dialog described last.
     dialog: Option<(Win, String)>,
+    /// The last touch: when it ended, and the user's presses until then.
+    touch: Option<(Ms, u64)>,
 }
 
 impl Left {
@@ -55,6 +57,15 @@ impl Left {
         let (t, presses, w) = self.at.as_ref()?;
         (hook::presses() == *presses && focus::foreground() == *w).then_some(t)
     }
+}
+
+/// The window whose work it is; 0 for Yui's own and the shell's.
+pub fn place() -> u64 {
+    let w = focus::foreground();
+    if w.is_null() || not_a_target(w) {
+        return 0;
+    }
+    focus::root_of(w).0 as u64
 }
 
 pub struct Real<'a> {
@@ -341,6 +352,15 @@ impl World for Real<'_> {
         }
     }
 
+    fn place(&mut self) -> u64 {
+        place()
+    }
+
+    fn mine(&mut self, since: Ms) -> bool {
+        let touch = self.h.left.touch;
+        touch.is_some_and(|(at, presses)| at >= since && presses == hook::presses())
+    }
+
     fn find(&mut self, what: &Aim) -> Result<Thing, String> {
         self.h.follow_front();
         match what {
@@ -500,6 +520,13 @@ impl World for Real<'_> {
                                 to: self.on_image(to)?,
                             }
                         }
+                        // The wheel turns what is under the pointer.
+                        Touch::Scroll { on: None, .. }
+                            if focus::root_of(focus::window_at(desktop::cursor().0, desktop::cursor().1))
+                                != focus::root_of(self.s()?.target) =>
+                        {
+                            return Err("chuột không nằm trên cửa sổ đang làm; nói rõ chỗ cần cuộn, ví dụ scroll @\"danh sách\" -3".into());
+                        }
                         Touch::Scroll { on, notches } => Command::Scroll {
                             target: on.map(|t| self.on_image(t)).transpose()?,
                             notches: *notches,
@@ -522,6 +549,7 @@ impl World for Real<'_> {
         };
         if !matches!(sent, Sent::No(_) | Sent::Moved(_)) {
             self.first.get_or_insert_with(clock);
+            self.h.left.touch = Some((clock(), hook::presses()));
         }
         self.note_halt(scope);
         sent
@@ -550,6 +578,9 @@ impl World for Real<'_> {
             Step::Failed(e) => Err(e),
         };
         self.asked = confirm && r.is_ok();
+        if moves {
+            self.h.left.touch = Some((clock(), hook::presses()));
+        }
         self.note_halt(Scope::Pointer);
         self.h.follow_front();
         r

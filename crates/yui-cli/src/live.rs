@@ -52,7 +52,7 @@ use yui_win::{layer1, signal};
 
 use crate::Args;
 use crate::hands::{FromHands, Job, Shared, hands, not_a_target};
-use crate::world::clock;
+use crate::world::{clock, place};
 
 /// Audio goes up in chunks of 100 ms.
 const CHUNK: usize = 1600;
@@ -1817,7 +1817,10 @@ fn as_order(call: &ToolCall, shown: Ms) -> Result<Call, String> {
     let lines = call.arg("lines");
     let tool = call.name.clone();
     Ok(match tool.as_str() {
-        "act" => deed::call(&call.id, &lines, shown),
+        "act" => Call {
+            place: place(),
+            ..deed::call(&call.id, &lines, shown)
+        },
         "draw" => Call {
             id: call.id.clone(),
             key: format!("draw\n{}", deed::key(&lines)),

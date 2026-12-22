@@ -1392,7 +1392,7 @@ impl Hands {
             asked: false,
             first: None,
         };
-        let mut out = deed::run(&mut w, &lines.join("\n"), o.resume, o.unsure);
+        let mut out = deed::run(&mut w, &lines.join("\n"), o);
         let first = w.first;
         measured(o, first);
         self.let_go();
@@ -1408,6 +1408,10 @@ impl Hands {
                 let (x, y) = ruler(s).of_physical(cx as f64, cy as f64);
                 out.text.push_str(&format!("\nChuột ở {x},{y}"));
             }
+        }
+        if !state::held().is_empty() {
+            out.text
+                .push_str("\nYui còn giữ phím hoặc nút chuột; nhả bằng up khi xong");
         }
         self.send_screen();
         let image = (out.end == End::Failed)

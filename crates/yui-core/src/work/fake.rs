@@ -56,7 +56,7 @@ pub struct St {
     pub title: String,
     /// The app is open; before that only "open" does anything.
     pub up: bool,
-    /// Another window has come in front.
+    /// Another window has come in front; it has a "Tiếp" of its own.
     pub covered: bool,
     dy: i32,
 }
@@ -77,7 +77,10 @@ pub enum Event {
     Vanish(String),
     Appear(String),
     Shift(i32),
+    /// Another window comes up by itself, or goes.
     Cover(bool),
+    /// The user goes to the other window, or back.
+    Switch(bool),
 }
 
 pub struct App {
@@ -105,6 +108,11 @@ pub struct App {
     dead: BTreeSet<u64>,
     mouse_in_way: bool,
     key_in_way: bool,
+    /// The last touch of Yui, the last press of the user, and the last time
+    /// they went to another window.
+    touched_at: Ms,
+    pressed_at: Ms,
+    switched_at: Ms,
     pub started: Vec<Order>,
     pub ends: Vec<(u64, End)>,
 }
@@ -150,6 +158,9 @@ impl App {
             dead: BTreeSet::new(),
             mouse_in_way: false,
             key_in_way: false,
+            touched_at: 0,
+            pressed_at: 0,
+            switched_at: 0,
             started: Vec::new(),
             ends: Vec::new(),
         }
@@ -234,7 +245,8 @@ impl App {
             }
             Event::Call(id, lines) => {
                 self.calls.push(id.clone());
-                let c = deed::call(&id, &lines, self.now.saturating_sub(300));
+                let mut c = deed::call(&id, &lines, self.now.saturating_sub(300));
+                c.place = self.place();
                 let r = self.ledger.call(c, self.now);
                 self.replies.extend(r);
             }
@@ -244,11 +256,13 @@ impl App {
                 self.ledger.touched(Scope::Pointer, self.using);
             }
             Event::Key => {
+                self.pressed_at = self.now;
                 self.key_in_way |= self.using == Scope::Keyboard;
                 self.ledger.touched(Scope::Keyboard, self.using);
             }
             Event::Pick(c, r) => {
                 self.happen(Event::Mouse);
+                self.pressed_at = self.now;
                 if self.st.dialog.is_none() && !self.st.covered {
                     self.keep();
                     self.click_cell(c, r);
@@ -267,6 +281,13 @@ impl App {
             Event::Shift(dy) => {
                 self.keep();
                 self.st.dy = dy;
+            }
+            Event::Switch(on) => {
+                self.pressed_at = self.now;
+                if on {
+                    self.switched_at = self.now;
+                }
+                self.happen(Event::Cover(on));
             }
             Event::Cover(on) => {
                 self.keep();
@@ -305,8 +326,11 @@ impl App {
     }
 
     fn names(&self) -> Vec<String> {
-        if !self.st.up || self.st.covered {
+        if !self.st.up {
             return Vec::new();
+        }
+        if self.st.covered {
+            return vec!["Tiếp".into()];
         }
         if self.st.dialog.is_some() {
             return vec!["OK".into()];
@@ -392,6 +416,10 @@ impl App {
 
     fn click(&mut self, name: &str) {
         self.keep();
+        if self.st.covered {
+            *self.st.presses.entry(format!("{name} bên kia")).or_default() += 1;
+            return;
+        }
         if let Some((c, r)) = aim::address(name) {
             self.click_cell(c, r);
             return;
@@ -406,6 +434,7 @@ impl App {
                 match b {
                     "Gửi" => self.st.dialog = Some("Đã gửi".into()),
                     "OK" => self.st.dialog = None,
+                    "Mở cửa sổ" => self.st.covered = true,
                     "Bảng trống" => {
                         self.st.title = "Bảng1".into();
                         self.st.buttons.retain(|b| b != "Bảng trống");
@@ -489,6 +518,13 @@ impl App {
             "an order from before the stop: {what}"
         );
         assert!(!self.dead.contains(&o.no), "an order the user took back: {what}");
+        if self.st.covered && self.switched_at >= o.written {
+            panic!(
+                "at {}: the user went to another window at {}, Yui went on there: {what}; written {} in {}; {:?}",
+                self.now, self.switched_at, o.written, o.call.place, self.did
+            );
+        }
+        self.touched_at = self.now;
         if let Some(h) = hit {
             assert!(wanted(&o.call.key, h), "pressed {h}, asked for {}", o.call.key);
         }
@@ -522,7 +558,7 @@ impl App {
                 self.started.push(o.clone());
                 (self.mouse_in_way, self.key_in_way) = (false, false);
                 let before = self.st.clone();
-                let out = deed::run(self, &o.call.key, o.resume, o.unsure);
+                let out = deed::run(self, &o.call.key, &o);
                 self.using = Scope::Passive;
                 self.check(&o, out.end, &out.text, &before);
                 self.running = None;
@@ -597,7 +633,9 @@ impl App {
                     let n = aim::ask(name).name;
                     if aim::address(&n).is_none() && !["Tên", "Trang", "Đậm"].contains(&n.as_str()) {
                         let was = before.presses.get(&n).copied().unwrap_or(0);
-                        assert_eq!(self.pressed(&n), was + 1, "{text}");
+                        let there = format!("{n} bên kia");
+                        let other = before.presses.get(&there).copied().unwrap_or(0);
+                        assert_eq!(self.pressed(&n) + self.pressed(&there), was + other + 1, "{text}");
                     }
                 }
                 _ => {}
@@ -669,6 +707,17 @@ impl World for App {
         }
     }
 
+    fn place(&mut self) -> u64 {
+        match (self.st.covered, self.st.up) {
+            (true, _) => 2,
+            (_, up) => u64::from(up),
+        }
+    }
+
+    fn mine(&mut self, since: Ms) -> bool {
+        self.touched_at >= since && self.pressed_at < self.touched_at
+    }
+
     fn find(&mut self, what: &Aim) -> Result<Thing, String> {
         self.pass(20);
         let name = match what {
@@ -698,10 +747,14 @@ impl World for App {
 
     fn touch(&mut self, t: Touch) -> Sent {
         self.using = t.scope();
+        let there = self.place();
         // The hand needs time to get there.
         self.pass(if self.using == Scope::Pointer { 60 } else { 2 });
         if let Err(w) = self.gate(self.using) {
             return Sent::No(format!("dừng vì {w}"));
+        }
+        if self.place() != there {
+            return Sent::No("cửa sổ ở trước vừa đổi".into());
         }
         let lost = self.loses > 0 && self.rng.chance(self.loses);
         // Letters an IME took and sent again itself do arrive.

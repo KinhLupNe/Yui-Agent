@@ -227,6 +227,86 @@ fn a_thing_that_moves_is_pressed_where_it_went() {
     }
 }
 
+/// Both windows have a "Tiếp". Going there is the user's own business; the
+/// order was for the window they left.
+#[test]
+fn an_order_does_not_follow_the_user_to_another_window() {
+    for at in (380..520).step_by(4) {
+        let mut a = App::new(13);
+        say(&mut a, 1, "sang trang");
+        call(&mut a, 370, "a", "click @\"Tiếp\"");
+        a.at(at, Event::Switch(true));
+        a.run();
+        assert_eq!(a.pressed("Tiếp bên kia"), 0, "switched at {at}");
+        let r = a.receipts("a")[0];
+        assert!(
+            a.pressed("Tiếp") == 1 || r.text.contains("không phải do Yui") || r.text.contains("chưa chạm gì"),
+            "{r:?}"
+        );
+    }
+}
+
+/// A window Yui opened itself is where the work goes on.
+#[test]
+fn an_order_follows_what_it_opened() {
+    let mut a = App::new(14);
+    a.st.buttons.push("Mở cửa sổ".into());
+    say(&mut a, 1, "mở rồi sang trang");
+    call(&mut a, 400, "a", "click @\"Mở cửa sổ\"\nclick @\"Tiếp\"");
+    a.run();
+    assert_eq!(
+        (a.pressed("Tiếp bên kia"), a.pressed("Tiếp")),
+        (1, 0),
+        "{:?}",
+        a.receipts("a")
+    );
+}
+
+/// It came up by itself while the order waited: nothing is typed into it.
+#[test]
+fn nothing_is_typed_into_a_window_that_came_up_while_waiting() {
+    let mut a = App::new(17);
+    a.st.focus = Focus::Page;
+    say(&mut a, 1, "sang trang rồi viết");
+    call(&mut a, 400, "a", "click @\"Tiếp\"");
+    call(&mut a, 410, "b", "type \"một hai\"");
+    a.at(480, Event::Cover(true));
+    a.run();
+    assert_ne!(end(&a, "b"), End::Reached);
+    assert!(!a.did.iter().any(|d| d.starts_with("key")), "{:?}", a.did);
+}
+
+/// Written while an earlier order still worked and opened the window.
+#[test]
+fn a_waiting_order_goes_where_the_one_before_it_went() {
+    let mut a = App::new(15);
+    a.st.buttons.push("Mở cửa sổ".into());
+    say(&mut a, 1, "mở rồi sang trang");
+    call(&mut a, 400, "a", "click @\"Mở cửa sổ\"");
+    call(&mut a, 420, "b", "click @\"Tiếp\"");
+    a.run();
+    assert_eq!(
+        (a.pressed("Tiếp bên kia"), a.pressed("Tiếp")),
+        (1, 0),
+        "{:?}",
+        a.receipts("b")
+    );
+}
+
+/// The user clicks a cell just after Yui put the cursor on the page.
+#[test]
+fn text_goes_to_the_named_thing_or_nowhere() {
+    for at in (400..640).step_by(4) {
+        let mut a = App::new(16);
+        say(&mut a, 1, "viết vào trang");
+        call(&mut a, 390, "a", "type @\"Trang\" \"một hai ba\"");
+        a.at(at, Event::Pick(2, 7));
+        a.run();
+        let cell = a.st.edit.as_ref().map_or(a.cell("B7"), |e| e.1.as_str());
+        assert_eq!(cell, "", "picked at {at}: {:?}", a.receipts("a"));
+    }
+}
+
 #[test]
 fn a_press_nobody_confirmed_is_not_repeated() {
     let mut a = App::new(8);
@@ -385,9 +465,11 @@ fn random_talk(seed: u64) {
             91..=93 => a.at(t, Event::Appear(["Tiếp", "Gửi", "Mới"][g.below(3) as usize].into())),
             94..=95 => a.at(t, Event::Shift(g.below(60) as i32)),
             96..=97 => {
-                a.at(t, Event::Cover(true));
+                let user = g.chance(60);
+                let go = |on| if user { Event::Switch(on) } else { Event::Cover(on) };
+                a.at(t, go(true));
                 t += g.below(800);
-                a.at(t, Event::Cover(false));
+                a.at(t, go(false));
             }
             _ if id > 0 => a.at(t, Event::Forget(format!("c{}", 1 + g.below(id)))),
             _ => {}
@@ -396,6 +478,12 @@ fn random_talk(seed: u64) {
     let mut plan: Vec<_> = a.plan.drain(..).collect();
     plan.sort_by_key(|p| p.0);
     let asked = Asked::of(&plan);
+    // Before it runs, so that a rule broken on the way can be looked into.
+    if std::env::var("YUI_SEED").is_ok() {
+        for p in &plan {
+            println!("plan {p:?}");
+        }
+    }
     a.plan = plan.clone().into();
     a.run();
 
@@ -405,9 +493,6 @@ fn random_talk(seed: u64) {
                 "{} req {}.{} resume {:?}: {:?}",
                 o.no, o.request, o.edition, o.resume, o.call.key
             );
-        }
-        for p in &plan {
-            println!("plan {p:?}");
         }
         for r in &a.replies {
             println!("{r:?}");
@@ -445,11 +530,8 @@ fn random_talk(seed: u64) {
             .iter()
             .map(|o| o.call.key.matches(&format!("click @\"{b}\"")).count())
             .sum();
-        assert!(
-            a.pressed(b) as usize <= ran,
-            "{b}: {} presses, {ran} orders",
-            a.pressed(b)
-        );
+        let there = a.pressed(b) + a.pressed(&format!("{b} bên kia"));
+        assert!(there as usize <= ran, "{b}: {there} presses, {ran} orders");
     }
 }
 

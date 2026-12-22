@@ -3,7 +3,7 @@
 //! done. Done twice: the same result as once. A press that cannot be read
 //! back is never repeated by itself.
 
-use super::ledger::{Call, End, May, Ms, Scope, Tried};
+use super::ledger::{Call, End, May, Ms, Order, Scope, Tried};
 use super::{Aim, Front, Sent, Thing, Touch, World};
 use crate::aim;
 use crate::command::{Button, Command, Target, parse_line};
@@ -258,6 +258,7 @@ pub fn call(id: &str, lines: &str, seen: Ms) -> Call {
         leans: matches!(deeds.first(), Some(Deed::TypeHere { .. } | Deed::Keys(_))),
         looks: false,
         seen,
+        place: 0,
     }
 }
 
@@ -286,6 +287,9 @@ struct Doer<'a, W: World> {
     unsure: Option<Ms>,
     /// A line before this one changed the screen.
     changing: bool,
+    /// The window this is done in, and when that was last sure.
+    place: u64,
+    placed: Ms,
 }
 
 /// `ô "B2"`.
@@ -312,9 +316,36 @@ impl<W: World> Doer<'_, W> {
         }
     }
 
+    /// Still in the window the order is for. It follows Yui's own steps to
+    /// another one, never the user's: a button of the same name there is
+    /// not the one meant.
+    fn stay(&mut self) -> Result<(), Out> {
+        let now = self.w.place();
+        if now != 0 && self.place != 0 && now != self.place && !self.w.mine(self.placed) {
+            return failed(
+                "cửa sổ ở trước vừa đổi sang cái khác mà không phải do Yui; nhìn hình mới, rồi làm trong cửa sổ đó hoặc đưa cửa sổ cũ lên lại bằng window \"...\" front",
+            );
+        }
+        if now != 0 {
+            (self.place, self.placed) = (now, self.w.now());
+        }
+        Ok(())
+    }
+
+    /// Keys for whatever has the keyboard are only for the very window they
+    /// were written for, unless this order went elsewhere itself.
+    fn at_home(&mut self) -> Result<(), Out> {
+        let now = self.w.place();
+        if !self.changing && now != 0 && self.place != 0 && now != self.place {
+            return failed("cửa sổ ở trước không còn là cái lúc viết lệnh; nhìn hình mới, rồi gõ vào thứ được gọi tên");
+        }
+        Ok(())
+    }
+
     /// One touch, through the gate; what it left open is told by its end.
     fn touch(&mut self, t: Touch) -> Result<(), Out> {
         self.go(t.scope())?;
+        self.stay()?;
         let text = matches!(t, Touch::Text { .. });
         match self.w.touch(t) {
             // An IME takes keys and sends its own: what is in the app then,
@@ -352,6 +383,7 @@ impl<W: World> Doer<'_, W> {
     /// looked for once more; gone: told.
     fn click(&mut self, what: &Aim, on: Thing, button: Button, double: bool) -> Result<Thing, Out> {
         self.go(Scope::Pointer)?;
+        self.stay()?;
         let t = Touch::Click {
             on: &on,
             button,
@@ -374,6 +406,7 @@ impl<W: World> Doer<'_, W> {
     fn find(&mut self, what: &Aim) -> Result<Thing, Out> {
         let from = self.w.now();
         loop {
+            self.stay()?;
             match self.w.find(what) {
                 Ok(t) => return Ok(t),
                 // A menu or a page may still be coming up.
@@ -579,7 +612,8 @@ impl<W: World> Doer<'_, W> {
         self.settle(t, text)?;
         let same = |t: &Thing| t.value.as_deref().is_some_and(|v| v.trim() == text.trim());
         let mut first = self.fresh(what, t)?;
-        if same(&first) && self.sure()? {
+        // The result of a formula is only known by what it was before.
+        if (same(&first) || text.starts_with('=')) && self.sure()? {
             first = self.fresh(what, t)?;
         }
         if same(&first) {
@@ -675,7 +709,8 @@ impl<W: World> Doer<'_, W> {
     }
 
     /// Text behind what is there. Cut off before: only what is missing.
-    fn add_here(&mut self, text: &str) -> Step {
+    /// `into`: the thing named for it, else whatever has the keyboard now.
+    fn add_here(&mut self, text: &str, into: Option<&Thing>) -> Step {
         if self.resume {
             self.sure()?;
         }
@@ -697,7 +732,7 @@ impl<W: World> Doer<'_, W> {
         }
         self.touch(Touch::Text {
             text: rest,
-            into: lock.focus.as_ref(),
+            into: into.or(lock.focus.as_ref()),
             window: Some(lock.window),
         })?;
         let count = |v: &str| v.matches(text).count();
@@ -731,6 +766,7 @@ impl<W: World> Doer<'_, W> {
     }
 
     fn type_here(&mut self, text: &str) -> Step {
+        self.at_home()?;
         let f = self.w.front().focus;
         self.permit(f.as_ref(), "type")?;
         match f {
@@ -741,7 +777,7 @@ impl<W: World> Doer<'_, W> {
                 };
                 self.write_cell(&what, &t, text)
             }
-            _ => self.add_here(text),
+            _ => self.add_here(text, None),
         }
     }
 
@@ -765,7 +801,7 @@ impl<W: World> Doer<'_, W> {
                 into: Some(&now),
             })?;
         }
-        let said = self.add_here(text)?;
+        let said = self.add_here(text, Some(&now))?;
         if t.cell {
             self.touch(Touch::Keys {
                 chord: "Enter",
@@ -792,6 +828,7 @@ impl<W: World> Doer<'_, W> {
             }
         }
         let names: Vec<String> = want.iter().map(|w| w.0.clone()).collect();
+        self.stay()?;
         let cells = self.w.cells(&names).or_else(failed)?;
         self.permit(cells.first(), "fill")?;
         let as_aim = |n: &str| Aim::Name {
@@ -866,6 +903,7 @@ impl<W: World> Doer<'_, W> {
     }
 
     fn keys(&mut self, chord: &str) -> Step {
+        self.at_home()?;
         self.permit(None, &format!("press {chord}"))?;
         let before = self.w.front();
         self.touch(Touch::Keys { chord, into: None })?;
@@ -932,6 +970,10 @@ impl<W: World> Doer<'_, W> {
                 match self.w.other(line) {
                     Ok(t) => {
                         self.touched |= !quiet;
+                        // Opening and moving windows is asking for another.
+                        if !quiet {
+                            (self.place, self.placed) = (self.w.place(), self.w.now());
+                        }
                         Ok(t)
                     }
                     Err(e) => failed(e),
@@ -978,9 +1020,9 @@ fn once(d: &Deed) -> bool {
 }
 
 /// Run an order: its lines in turn, the rest dropped when one fails. The
-/// text is what the model reads. `resume`: so many lines were done before
-/// it failed last time; `unsure`: see [`super::ledger::Order`].
-pub fn run<W: World>(w: &mut W, lines: &str, resume: Option<Tried>, unsure: Option<Ms>) -> Outcome {
+/// text is what the model reads. `lines` are those of the order `o`.
+pub fn run<W: World>(w: &mut W, lines: &str, o: &Order) -> Outcome {
+    let resume = o.resume;
     let said: Vec<&str> = lines.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let mut deeds = Vec::new();
     for (i, l) in said.iter().enumerate() {
@@ -1009,8 +1051,10 @@ pub fn run<W: World>(w: &mut W, lines: &str, resume: Option<Tried>, unsure: Opti
         w,
         touched: false,
         resume: false,
-        unsure,
+        unsure: o.unsure,
         changing: false,
+        place: o.call.place,
+        placed: o.written,
     };
     let mut out: Vec<String> = Vec::new();
     let mut end = End::Reached;

@@ -142,8 +142,9 @@ impl Session {
 
     /// The window worked on in front, its layout as it was.
     fn in_front(&self) -> Result<(), String> {
-        let fg = focus::foreground();
-        if fg != self.target && focus::pid_of(fg) != focus::pid_of(self.target) {
+        // The taskbar or the Start menu may be left in front; a window the
+        // user went to is theirs, and the fence says so.
+        if focus::is_shell_surface(focus::foreground()) {
             focus::focus(self.target)?;
         }
         self.fence(None)
@@ -192,6 +193,7 @@ impl Session {
             quiet(Using::Mouse)?;
             may()?;
             s.in_front()?;
+            let place = focus::root_of(focus::foreground());
             state::set_using(Using::Mouse);
             let fail = |e: Fail| match e {
                 Fail::Error(e) => Stop::No(e),
@@ -203,6 +205,11 @@ impl Session {
             mover::settle(&s.desk, at).map_err(|e| fail(e.into()))?;
             // Last look, after everything that takes time.
             s.fence(None)?;
+            if focus::root_of(focus::foreground()) != place {
+                return Err(Stop::No(
+                    "cửa sổ ở trước đổi ngay khi chuột đang tới, nên chưa bấm; nhìn hình mới".into(),
+                ));
+            }
             may()?;
             let t1 = Instant::now();
             if let Some((name, rect)) = is {
@@ -320,6 +327,9 @@ impl Session {
         self.in_front()?;
         if !holds(self, 0) {
             return Err(gone());
+        }
+        if !state::held().is_empty() {
+            return Err("Yui còn giữ phím hoặc nút chuột từ lệnh trước; nhả ra (up) rồi mới gõ".into());
         }
         state::set_using(Using::Keys);
         input::modifier_guard()?;

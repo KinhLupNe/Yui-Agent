@@ -124,6 +124,12 @@ pub trait World {
     /// The first door: is this allowed at all, by the rules and the user?
     fn allowed(&mut self, on: Option<&Thing>, line: &str) -> Result<(), String>;
     fn front(&mut self) -> Front;
+    /// The window in front, a dialog counting as the window it belongs to.
+    /// 0: Yui's own, or the taskbar: nobody's work.
+    fn place(&mut self) -> u64;
+    /// Yui touched something after `since` and the user has pressed nothing
+    /// after that: what changed on the screen is Yui's doing.
+    fn mine(&mut self, since: Ms) -> bool;
     /// Look for a thing: the app first, the picture only for what no app
     /// names. Err says why it is not there and what is.
     fn find(&mut self, what: &Aim) -> Result<Thing, String>;
@@ -132,7 +138,8 @@ pub trait World {
     /// The same thing as it is now; None when it is gone.
     fn read(&mut self, t: &Thing) -> Option<Thing>;
     /// Do it. The world refuses when what is under the pointer, or has the
-    /// keyboard, is not the thing meant any more, and asks [`World::may`]
+    /// keyboard, is not the thing meant any more, or another window came in
+    /// front on the way, and asks [`World::may`]
     /// along the way of anything long.
     fn touch(&mut self, t: Touch) -> Sent;
     /// Lines that need no goal: windows, opening, saying, waiting.

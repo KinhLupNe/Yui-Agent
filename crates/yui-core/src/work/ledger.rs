@@ -96,6 +96,8 @@ pub struct Call {
     pub looks: bool,
     /// When the newest picture the model had seen was taken.
     pub seen: Ms,
+    /// The window in front when it was written ([`super::World::place`]).
+    pub place: u64,
 }
 
 #[derive(Debug, Clone)]
