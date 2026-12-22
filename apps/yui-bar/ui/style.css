@@ -157,4 +157,7 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tool:not(:empty) { display: block; }
+.tool:has(:not(:empty)) { display: block; }
+/* The name of the work, then the step it is at. */
+.job { color: var(--fg, inherit); font-weight: 600; }
+.job:not(:empty) + span:not(:empty)::before { content: " · "; }

@@ -219,7 +219,7 @@ impl Board {
     pub fn render(&self, c: &mut Canvas, s: &mut dyn Surface) {
         let px = pack(self.paper());
         c.px.iter_mut().for_each(|p| *p = px);
-        draw::render(c, s, &self.scene, self.clock + draw::FADE_OUT_MS + draw::FADE_IN_MS);
+        draw::render(c, s, &self.scene, f64::MAX / 4.0);
     }
 }
 

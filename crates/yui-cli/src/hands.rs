@@ -731,6 +731,36 @@ impl Hands {
             .collect()
     }
 
+    /// What a note must not cover, in image pixels: what the app shows, the
+    /// taskbar, and Yui's own bar. Nothing when the app does not answer.
+    fn things_around(&mut self, app: Option<&Names>) -> Vec<yui_core::note::Area> {
+        let Some((w, reg)) = self.s.as_ref().map(|s| (s.target, s.frame.region)) else {
+            return Vec::new();
+        };
+        let asked = match app {
+            Some(n) => Some(n.clone()),
+            None => {
+                self.names.free(MEASURE_WAIT);
+                self.names.ask(w, None, None, MEASURE_WAIT)
+            }
+        };
+        let area = |r: Rect| yui_core::note::Area::new(r.x as f64, r.y as f64, r.w as f64, r.h as f64);
+        let mut out: Vec<_> = asked
+            .map(|n| self.seen_nodes(&n, w).iter().map(|x| area(x.rect)).collect())
+            .unwrap_or_default();
+        let bar = focus::find("yui-bar")
+            .ok()
+            .filter(|b| own_window(*b) && focus::visible(*b));
+        for r in focus::taskbar_rect().into_iter().chain(bar.map(focus::window_rect)) {
+            out.push(area(Rect {
+                x: r.x - reg.x,
+                y: r.y - reg.y,
+                ..r
+            }));
+        }
+        out
+    }
+
     /// The thing by its own name or words, asked from the app itself: exact
     /// and quick, no picture. None when nothing carries that name, or two
     /// things do.
@@ -1466,6 +1496,12 @@ impl Hands {
                     return refused(&format!("dòng {} ({said}): {e}", i + 1));
                 }
             }
+        }
+        if todo.iter().any(|(_, _, s, _)| {
+            s.iter()
+                .any(|c| matches!(c, Command::Draw(yui_core::draw::Shape::Note { .. })))
+        }) {
+            layer1::set_things(self.things_around(app.as_ref()));
         }
         let mut out = Vec::new();
         let mut end = End::Reached;

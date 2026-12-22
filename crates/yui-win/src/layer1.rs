@@ -10,6 +10,7 @@
 //! follows the element when the table is read again.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
@@ -23,6 +24,7 @@ use yui_core::art::Canvas;
 use yui_core::coords::{Frame, Rect};
 use yui_core::draw::{self, Backdrop, Mask, Scene, Shape};
 use yui_core::frame::{Rgb, Ring};
+use yui_core::note::Area;
 
 type Frames = std::sync::Arc<Ring<std::sync::Arc<Rgb>>>;
 
@@ -46,6 +48,8 @@ pub struct View {
 
 struct Layer {
     scene: Scene,
+    /// What shows around the things notes are about, in image pixels.
+    things: Vec<Area>,
     view: Option<View>,
     /// Bumped on every change, so the thread knows to draw again.
     version: u64,
@@ -63,6 +67,7 @@ fn with<R>(f: impl FnOnce(&mut Layer) -> R) -> R {
     let mut g = LAYER.lock().unwrap_or_else(|e| e.into_inner());
     let layer = g.get_or_insert_with(|| Layer {
         scene: Scene::new(),
+        things: Vec::new(),
         view: None,
         version: 0,
     });
@@ -81,6 +86,53 @@ pub fn set_view(view: View) {
         l.view = Some(view);
         l.version += 1;
     });
+}
+
+/// What the next notes must not cover: the controls the app says are there,
+/// in image pixels.
+pub fn set_things(things: Vec<Area>) {
+    with(|l| l.things = things);
+}
+
+/// The buttons that close a note, for the mouse hook, which may only touch
+/// atomics: the id (0: none), then left, top, right, bottom on the screen in
+/// 16 bits each.
+static CLOSERS: [(AtomicU32, AtomicU64); draw::MAX_SHAPES] =
+    [const { (AtomicU32::new(0), AtomicU64::new(0)) }; draw::MAX_SHAPES];
+/// The note the user closed, taken off by the drawing thread.
+static CLOSED: AtomicU32 = AtomicU32::new(0);
+
+/// A click of the user at this place of the screen: whether it closed a note.
+pub fn close_at(x: i32, y: i32) -> bool {
+    for (id, r) in &CLOSERS {
+        let id = id.load(Ordering::SeqCst);
+        if id == 0 {
+            continue;
+        }
+        let r = r.load(Ordering::SeqCst);
+        let at = |n: u32| (r >> (16 * n)) as u16 as i16 as i32;
+        if x >= at(0) && y >= at(1) && x <= at(2) && y <= at(3) {
+            CLOSED.store(id, Ordering::SeqCst);
+            return true;
+        }
+    }
+    false
+}
+
+/// Tell the hook where the buttons are now.
+fn keep_closers(found: &[(u32, Rect)]) {
+    for (i, (id, r)) in CLOSERS.iter().enumerate() {
+        match found.get(i) {
+            Some(&(n, b)) => {
+                let p = |v: i32, n: u32| (v.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u64) << (16 * n);
+                id.store(0, Ordering::SeqCst);
+                let sides = p(b.x, 0) | p(b.y, 1) | p(b.right(), 2) | p(b.bottom(), 3);
+                r.store(sides, Ordering::SeqCst);
+                id.store(n, Ordering::SeqCst);
+            }
+            None => id.store(0, Ordering::SeqCst),
+        }
+    }
 }
 
 /// Draw a shape; its id (`@id`) or why not (`draw_limit`).
@@ -103,6 +155,33 @@ pub fn add(shape: Shape) -> Result<u32, String> {
         {
             return Err(format!("không có #{n} trong bảng"));
         }
+        let shape = match &l.view {
+            Some(view) if matches!(shape, Shape::Note { .. }) => {
+                let f = &view.frame;
+                // Yui's other marks are in the way too.
+                let marks = l
+                    .scene
+                    .shapes()
+                    .iter()
+                    .filter(|p| p.dying_ms.is_none())
+                    .filter_map(|p| {
+                        if let Shape::Note { lay, .. } = &p.shape {
+                            return lay.map(|l| l.words);
+                        }
+                        let (x0, y0, x1, y1) = p.shape.bounds()?;
+                        Some(Area::new(x0, y0, x1 - x0, y1 - y0))
+                    });
+                let things: Vec<Area> = l.things.iter().copied().chain(marks).collect();
+                let mut t = Target {
+                    view,
+                    origin: (f.region.x, f.region.y),
+                    cache: &mut MaskCache::new(),
+                    backdrops: &mut BackdropCache::new(),
+                };
+                draw::settled(shape, &mut t, &things, (f.width as f64, f.height as f64))
+            }
+            _ => shape,
+        };
         let id = l.scene.add(shape, now_ms())?;
         l.version += 1;
         Ok(id)
@@ -197,8 +276,8 @@ pub fn onto(f: &Rgb) -> Option<Rgb> {
         cache: &mut cache,
         backdrops: &mut backdrops,
     };
-    // A second later, so a shape drawn just now is already full.
-    let at = now_ms() + 1000.0;
+    // A while later, so a shape drawn just now is already whole.
+    let at = now_ms() + 60_000.0;
     with(|l| draw::render_part(&mut c, &mut t, &l.scene, at, Some(false)));
     let mut out = f.clone();
     for (p, d) in c.px.iter().zip(out.data.as_chunks_mut::<3>().0) {
@@ -327,6 +406,12 @@ fn run() {
     loop {
         overlay::pump();
         let now = now_ms();
+        match CLOSED.swap(0, Ordering::SeqCst) {
+            0 => {}
+            id => {
+                let _ = erase(id);
+            }
+        }
         let (empty, view, version, static_anim, caption_anim, count) = with(|l| {
             l.scene.tick(now);
             (
@@ -340,6 +425,7 @@ fn run() {
         });
         let Some(view) = view.filter(|_| !empty) else {
             if shown {
+                keep_closers(&[]);
                 hide(hwnd);
                 shown = false;
                 drawn = None;
@@ -363,6 +449,24 @@ fn run() {
                 let mut b = Canvas::new(cw, ch);
                 with(|l| draw::render_part(&mut b, &mut t, &l.scene, now, Some(false)));
                 base = Some(b);
+                let found: Vec<_> = with(|l| {
+                    let live = l.scene.shapes().iter().filter(|p| p.dying_ms.is_none());
+                    live.filter_map(|p| {
+                        let (x, y, r) = draw::close_button(&t, &p.shape)?;
+                        // Easier to hit than it looks.
+                        let r = r * 1.35;
+                        let at = |v: f64, o: i32| v.round() as i32 + o;
+                        let b = Rect::from_ltrb(
+                            at(x - r, region.x),
+                            at(y - r, region.y),
+                            at(x + r, region.x),
+                            at(y + r, region.y),
+                        );
+                        Some((p.id, b))
+                    })
+                    .collect()
+                });
+                keep_closers(&found);
             }
             let Some(b) = base.as_ref() else { continue };
             let band = if full { 0 } else { draw::caption_band(ch, view.scale) };

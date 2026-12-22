@@ -14,6 +14,7 @@ const status = document.getElementById("status");
 const mic = document.getElementById("mic");
 const bars = [...document.querySelectorAll("#wave i")];
 const tool = document.getElementById("tool");
+const job = document.getElementById("job");
 
 // Live mode (design 8): one conversation with Yui, who hears, sees the
 // screen and works. "fallback": speak or type a request, yui ask runs it.
@@ -334,6 +335,10 @@ listen("live-user", ({ payload }) => {
 listen("live-yui", ({ payload }) => {
   show(`💬 ${payload}`);
   liveQuiet();
+});
+
+listen("live-job", ({ payload }) => {
+  job.textContent = String(payload);
 });
 
 listen("live-tool", ({ payload }) => {

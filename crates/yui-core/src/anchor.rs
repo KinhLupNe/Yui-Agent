@@ -200,6 +200,11 @@ pub fn expand(line: &str, rs: &[Ref], spots: &[Spot], size: (i32, i32)) -> Resul
                 let l = format!("{verb} {ax} {ay} {} {} {rest}", p.0 as i32, p.1 as i32);
                 return Ok(vec![l.trim_end().to_string()]);
             }
+            if verb == "arrow" {
+                // Yui puts the words and the line where they are clear of
+                // the other things ([`crate::note`]).
+                return Ok(vec![with(format!("note {x} {y} {} {}", w.max(1), h.max(1)))]);
+            }
             let p = tail(s0.rect, size);
             let (bx, by) = edge(s0.rect, p, air);
             Ok(vec![with(format!("{verb} {} {} {bx} {by}", p.0 as i32, p.1 as i32))])
@@ -214,9 +219,27 @@ pub fn expand(line: &str, rs: &[Ref], spots: &[Spot], size: (i32, i32)) -> Resul
                 (y - 4).max(0)
             ))])
         }
-        "label" | "card" | "text" => {
+        "label" | "card" | "pin" => {
+            if before.is_empty() && after.starts_with('"') {
+                // A size of letters is Yui's own business here.
+                let end = after.rfind('"').unwrap_or(0) + 1;
+                let colour = after[end..]
+                    .split_whitespace()
+                    .find(|w| crate::draw::parse_color(w).is_some())
+                    .map(|w| format!(" {w}"))
+                    .unwrap_or_default();
+                return one(vec![format!(
+                    "note {x} {y} {} {} {}{colour}",
+                    w.max(1),
+                    h.max(1),
+                    &after[..end]
+                )]);
+            }
+            Err(format!("{verb}: thiếu chữ trong ngoặc kép"))
+        }
+        "text" => {
             // Under the thing, or over it when there is no room below.
-            let high = if verb == "label" { 34 } else { 90 };
+            let high = 90;
             let ly = if y + h + 10 + high <= size.1 {
                 y + h + 10
             } else {
@@ -224,7 +247,6 @@ pub fn expand(line: &str, rs: &[Ref], spots: &[Spot], size: (i32, i32)) -> Resul
             };
             one(vec![with(format!("{verb} {} {ly}", x.max(0)))])
         }
-        "pin" => one(vec![with(format!("pin {} {}", x + w, y))]),
         "point" => {
             let (cx, cy) = s0.center();
             one(vec![with(format!("point {cx},{cy}"))])
@@ -450,30 +472,27 @@ mod tests {
         );
         let two = go("arrow @\"a\" @\"b\"", &[s.clone(), spot(900, 500, 100, 40)]);
         assert_eq!(two, ["arrow 606 520 894 520"]);
-        // On its own it finds a start, on the screen, that is not on the thing.
-        for r in [
-            spot(0, 0, 100, 40),
-            spot(1820, 1040, 100, 40),
-            spot(900, 500, 80, 30),
-            spot(0, 0, 1920, 60),
-        ] {
-            let l = go("arrow @\"x\"", std::slice::from_ref(&r));
-            let n: Vec<i32> = l[0].split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
-            assert!((0..1920).contains(&n[0]) && (0..1080).contains(&n[1]), "{l:?}");
-            let (x, y, w, h) = r.rect;
-            assert!(!(n[0] >= x && n[0] <= x + w && n[1] >= y && n[1] <= y + h), "{l:?}");
-        }
+        // On its own it is a note: Yui finds the start.
+        assert_eq!(go("arrow @\"x\"", std::slice::from_ref(&s)), ["note 500 500 100 40"]);
+        assert_eq!(
+            go("arrow @\"x\" \"bấm đây\" red", std::slice::from_ref(&s)),
+            ["note 500 500 100 40 \"bấm đây\" red"]
+        );
     }
 
     #[test]
     fn labels_sit_beside_the_thing() {
+        let at = [spot(50, 100, 80, 30)];
+        for verb in ["label", "card", "pin"] {
+            let l = go(&format!("{verb} @\"x\" \"nói \\\"a\\\" red\""), &at);
+            assert_eq!(l, ["note 50 100 80 30 \"nói \\\"a\\\" red\""]);
+        }
+        // The size of the letters is Yui's business, the colour is not.
         assert_eq!(
-            go("label @\"x\" \"đây\"", &[spot(50, 100, 80, 30)]),
-            ["label 50 140 \"đây\""]
+            go("card @\"x\" \"đây\" title2 bold", &at),
+            ["note 50 100 80 30 \"đây\""]
         );
-        // At the bottom of the screen: above it.
-        let l = go("label @\"x\" \"đây\"", &[spot(50, 1040, 80, 30)]);
-        assert_eq!(l, ["label 50 996 \"đây\""]);
+        assert_eq!(go("pin @\"x\" \"đây\" red", &at), ["note 50 100 80 30 \"đây\" red"]);
         assert_eq!(
             go("step 2 @\"x\" \"rồi bấm\"", &[spot(50, 100, 80, 30)]),
             ["step 2 46 96 \"rồi bấm\""]

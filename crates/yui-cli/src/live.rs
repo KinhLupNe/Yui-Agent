@@ -624,6 +624,7 @@ pub fn main(args: &Args) -> ExitCode {
     let mut last_act = Instant::now() - AFTER_ACT;
     let mut task: Option<Task> = None;
     let mut working_shown = false;
+    let mut job_shown = String::new();
 
     // Frames.
     let mut ring: Option<Arc<Ring<Arc<Rgb>>>> = None;
@@ -1498,6 +1499,20 @@ pub fn main(args: &Args) -> ExitCode {
             working_shown = now_working;
             out.line('W', if now_working { "1" } else { "0" });
         }
+        // The bar says what it is Yui works on, and nothing after that.
+        let job = if now_working {
+            let l = ledger.lock().unwrap();
+            // A picture or a long task goes on without an order: it keeps
+            // the name it began with.
+            let kept = Some(&job_shown).filter(|j| !j.is_empty()).cloned();
+            l.title().or(kept).or_else(|| l.asked()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if job != job_shown {
+            out.line('J', &job);
+            job_shown = job;
+        }
 
         // ---- the session talks
         let Some(c) = &mut conn else { continue };
@@ -1845,6 +1860,7 @@ fn finish_heard(
         prior.push(' ');
     }
     prior.push_str(&t);
+    ledger.lock().unwrap().worded(&t);
     out.line('U', &t);
     *request = remember(Kind::User, None, &t, None).or(*request);
 }

@@ -150,6 +150,8 @@ pub struct Ledger {
     before: (u64, u32),
     /// That sentence took back what was asked before it.
     took_back: bool,
+    /// The last requests in the user's words.
+    words: Vec<(u64, String)>,
     orders: Vec<Order>,
     next_no: u64,
     /// The user said stop: nothing starts until they ask for something.
@@ -225,9 +227,11 @@ impl Ledger {
             let replies = self.stop("người dùng bảo dừng rồi nói việc khác", now);
             self.open(now);
             self.counted = true;
+            self.worded(text);
             return (Said::New, replies);
         }
-        if self.working() && voice::is_change(text) {
+        let fix = self.working() && voice::is_change(text);
+        if fix {
             self.edition += 1;
             let why = "người dùng vừa sửa ý";
             self.cut = self.running().map(|_| why.to_string());
@@ -248,7 +252,37 @@ impl Ledger {
             self.open(now);
         }
         self.counted = true;
+        self.worded(text);
         (said, Vec::new())
+    }
+
+    /// The words of the request that is open, as far as they were heard. A
+    /// change of it does not rename it.
+    pub fn worded(&mut self, text: &str) {
+        if voice::is_stop(text) || filler(text) || self.edition > 0 {
+            return;
+        }
+        self.words.retain(|(r, _)| *r != self.request && *r + 8 > self.request);
+        self.words.push((self.request, text.to_string()));
+    }
+
+    /// What the work going on is called: the request it is for, in the
+    /// user's own words. None when no order is open.
+    pub fn title(&self) -> Option<String> {
+        let open = |o: &&Order| o.receipt.is_none();
+        self.running()
+            .or_else(|| self.orders.iter().find(open))
+            .and_then(|o| self.named(o.request))
+    }
+
+    /// What was asked for last, by its words.
+    pub fn asked(&self) -> Option<String> {
+        self.named(self.request)
+    }
+
+    fn named(&self, r: u64) -> Option<String> {
+        let (_, t) = self.words.iter().find(|(n, _)| *n == r)?;
+        voice::title(t)
     }
 
     fn open(&mut self, now: Ms) {
@@ -666,6 +700,26 @@ mod tests {
         }
         l.finish(a.no, ok(), true, 20);
         assert_eq!(l.start().unwrap().call.key, "y");
+    }
+
+    /// Chatting on does not rename the work.
+    #[test]
+    fn work_is_called_by_the_request_it_is_for() {
+        let mut l = Ledger::default();
+        assert_eq!((l.title(), l.asked()), (None, None));
+        said(&mut l, "giúp mình gõ một đoạn nhé", 0);
+        l.call(call("a", "x"), 0);
+        l.call(call("b", "y"), 0);
+        let a = l.start().unwrap();
+        assert_eq!(l.title().as_deref(), Some("Gõ một đoạn"));
+        said(&mut l, "hôm nay trời đẹp quá", 10);
+        assert_eq!(l.title().as_deref(), Some("Gõ một đoạn"));
+        l.finish(a.no, ok(), true, 20);
+        assert_eq!(l.title().as_deref(), Some("Gõ một đoạn"), "the second order waits");
+        let b = l.start().unwrap();
+        l.finish(b.no, ok(), true, 30);
+        assert_eq!(l.title(), None);
+        assert_eq!(l.asked().as_deref(), Some("Hôm nay trời đẹp quá"));
     }
 
     #[test]

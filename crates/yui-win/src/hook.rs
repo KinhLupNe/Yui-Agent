@@ -1,7 +1,8 @@
 //! The user takes over (design 5.5): WH_MOUSE_LL and WH_KEYBOARD_LL on a
-//! thread of their own. Callbacks never swallow input (always
-//! CallNextHookEx) and only touch atomics, so Windows never drops them for
-//! being slow.
+//! thread of their own. Callbacks only touch atomics, so Windows never drops
+//! them for being slow, and always pass input on, but for two keys to Yui
+//! itself: the Tab that approves, and a click on the button that closes a
+//! note Yui drew (the drawings let every other click through).
 //!
 //! While Yui drives: any key press, button press, scroll or mouse move of
 //! the user (input not tagged [`YUI_TAG`]) pauses at once. Esc twice within
@@ -18,8 +19,8 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 use crate::input::YUI_TAG;
@@ -29,6 +30,8 @@ const VK_ESCAPE: u32 = 0x1B;
 const VK_TAB: u32 = 0x09;
 /// The Tab that approved is swallowed, and so is its key-up.
 static SWALLOW_TAB_UP: AtomicBool = AtomicBool::new(false);
+/// The click that closed a note is Yui's, and so is its release.
+static SWALLOW_CLICK_UP: AtomicBool = AtomicBool::new(false);
 /// Esc twice within this many milliseconds stops.
 pub const ESC_TWICE_MS: u64 = 1000;
 /// A user move smaller than this (physical pixels) is jitter, not a takeover.
@@ -173,6 +176,11 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         let py = LAST_Y.swap(y, Ordering::SeqCst);
         if m.dwExtraInfo != YUI_TAG {
             match wparam.0 as u32 {
+                WM_LBUTTONDOWN if crate::layer1::close_at(m.pt.x, m.pt.y) => {
+                    SWALLOW_CLICK_UP.store(true, Ordering::SeqCst);
+                    return LRESULT(1);
+                }
+                WM_LBUTTONUP if SWALLOW_CLICK_UP.swap(false, Ordering::SeqCst) => return LRESULT(1),
                 WM_MOUSEMOVE => {
                     if px != i64::MIN && ((x - px).abs() >= MOVE_SLOP_PX || (y - py).abs() >= MOVE_SLOP_PX) {
                         user_touched(Using::Mouse);

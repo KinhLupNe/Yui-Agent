@@ -168,6 +168,70 @@ fn load(path: &str, looks: usize) -> Result<Board, String> {
 
 /// A kept answer as the person sees it come: a picture of the sheet now and
 /// then, and how long one frame takes.
+/// Notes on a made-up window with a crowded tool bar: as they come, and done.
+fn notes(out: &str) -> Result<(), String> {
+    use yui_core::art::Rgba;
+    use yui_core::draw::{self, Shape};
+    use yui_core::note::Area;
+    let (w, h) = (1280usize, 720usize);
+    let grey = |v: u8| Rgba::rgb(v, v, v, 1.0);
+    let mut window = Canvas::new(w, h);
+    window.round_rect(0.0, 0.0, w as f64, h as f64, 0.0, grey(250));
+    window.round_rect(0.0, 0.0, w as f64, 128.0, 0.0, grey(232));
+    let mut things: Vec<Area> = Vec::new();
+    for j in 0..2 {
+        for i in 0..14 {
+            things.push(Area::new(24.0 + i as f64 * 88.0, 36.0 + j as f64 * 44.0, 78.0, 34.0));
+        }
+    }
+    for i in 0..6 {
+        things.push(Area::new(24.0, 160.0 + i as f64 * 44.0, 180.0, 34.0));
+    }
+    things.push(Area::new(1140.0, 660.0, 110.0, 38.0));
+    for t in &things {
+        window.round_rect(t.x, t.y, t.w, t.h, 6.0, grey(205));
+    }
+    let mut s = BoardSurface {
+        fit: Fit {
+            k: 1.0,
+            ox: 0.0,
+            oy: 0.0,
+        },
+        scale: 1.0,
+        text: letters,
+    };
+    let mut marks: Vec<Shape> = Vec::new();
+    for (i, t) in [
+        (19, "Bấm vào đây để lưu bài, rồi chọn chỗ lưu là Màn hình"),
+        (30, "Mở mục này trước"),
+        (34, "Xong thì bấm Gửi"),
+    ] {
+        let a = things[i];
+        let line = format!("note {} {} {} {} \"{t}\"", a.x, a.y, a.w, a.h);
+        let yui_core::command::Command::Draw(n) = yui_core::command::parse_line(&line)? else {
+            continue;
+        };
+        let mut busy = things.clone();
+        busy.extend(marks.iter().filter_map(|m| match m {
+            Shape::Note { lay, .. } => lay.map(|l| l.words),
+            _ => None,
+        }));
+        let t0 = std::time::Instant::now();
+        marks.push(draw::settled(n, &mut s, &busy, (w as f64, h as f64)));
+        println!("chọn chỗ: {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut all = Vec::new();
+    for ms in [450.0, 1350.0, f64::MAX] {
+        let mut c = Canvas::new(w, h);
+        c.px.copy_from_slice(&window.px);
+        for m in &marks {
+            draw::render_shape_at(&mut c, &mut s, m, 1.0, ms);
+        }
+        all.extend(c.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+    }
+    png(out, w, 3 * h, &all)
+}
+
 fn film(path: &str, dir: &str) -> Result<(), String> {
     let t = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -411,6 +475,7 @@ fn main() -> Result<(), String> {
             sheet(&boards, boards.len().min(2), out)
         }
         ["phim", file, dir] => film(file, dir),
+        ["chi", out] => notes(out),
         ["that", what, out] => real(what, out),
         ["truoc", what, out] => before(what, out),
         ["sau", what, out] => after(what, out, None),

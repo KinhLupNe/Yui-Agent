@@ -433,6 +433,58 @@ pub fn wants_stop(text: &str) -> bool {
     stop_at(&stop_words(text)).is_some()
 }
 
+/// Longest title of a task, in letters.
+const TITLE_MAX: usize = 48;
+
+/// What a request is called while Yui works on it: its own words, without
+/// the calling and the politeness around them. None when nothing is left.
+pub fn title(text: &str) -> Option<String> {
+    const LEAD: [&str; 34] = [
+        "yui", "ơi", "ê", "này", "à", "ờ", "ừ", "ừm", "rồi", "ok", "bây", "giờ", "bạn", "em", "hãy", "giúp", "hộ",
+        "giùm", "làm", "ơn", "tôi", "tớ", "mình", "tao", "cho", "thử", "có", "thể", "muốn", "cần", "được", "không",
+        "please", "nhờ",
+    ];
+    const TAIL: [&str; 14] = [
+        "đi", "nhé", "nha", "nhá", "ạ", "với", "giúp", "tôi", "mình", "hộ", "giùm", "cái", "được", "không",
+    ];
+    let bare = |w: &str| {
+        w.to_lowercase()
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_string()
+    };
+    let t = clean(text);
+    let mut w: Vec<&str> = t.split_whitespace().collect();
+    // "làm bài tập" is the work itself, "làm ơn" is not.
+    while let Some(x) = w.first().map(|x| bare(x))
+        && LEAD.contains(&x.as_str())
+        && (x != "làm" || w.get(1).is_some_and(|y| bare(y) == "ơn"))
+    {
+        w.remove(0);
+    }
+    while w.len() > 2 && w.last().is_some_and(|x| TAIL.contains(&bare(x).as_str())) {
+        w.pop();
+    }
+    let mut out = String::new();
+    for x in w {
+        if !out.is_empty() && out.chars().count() + 1 + x.chars().count() > TITLE_MAX {
+            out = format!("{}…", out.trim_end_matches([',', '.', ';', ':']));
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(x);
+    }
+    let out: String = out
+        .trim_end_matches([',', '.', ';', ':', '?', '!'])
+        .chars()
+        .take(TITLE_MAX + 1)
+        .collect();
+    let mut c = out.chars();
+    let first = c.next()?;
+    Some(first.to_uppercase().chain(c).collect())
+}
+
 /// The user says to stop and nothing else ("dừng", "thôi dừng dừng dừng",
 /// "đừng làm nữa"): nothing is done until they ask for something new.
 pub fn is_stop(text: &str) -> bool {
@@ -753,5 +805,20 @@ mod tests {
         assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 6);
         assert_eq!(w.len(), 50);
         assert_eq!(pcm_bytes(&[1, -1]), vec![1, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_task_is_called_by_its_own_words() {
+        let t = |s: &str| title(s).unwrap_or_default();
+        assert_eq!(
+            t("Yui ơi, giúp tôi mở Excel rồi điền bảng lương nhé."),
+            "Mở Excel rồi điền bảng lương"
+        );
+        assert_eq!(t("làm ơn vẽ cho mình con gà với"), "Vẽ cho mình con gà");
+        assert_eq!(t("làm bài tập số 3"), "Làm bài tập số 3");
+        assert_eq!(t("bạn có thể gửi thư được không?"), "Gửi thư");
+        assert_eq!(title("yui ơi"), None);
+        let long = t("mở trình duyệt tìm giá vé máy bay từ Hà Nội đi Đà Nẵng ngày mai rồi so sánh");
+        assert!(long.ends_with('…') && long.chars().count() <= TITLE_MAX + 1, "{long}");
     }
 }

@@ -717,6 +717,7 @@ fn ear_line(app: &AppHandle, line: &str) {
         "U" => app.emit_to("bar", "live-user", rest),
         "Y" => app.emit_to("bar", "live-yui", rest),
         "T" => app.emit_to("bar", "live-tool", rest),
+        "J" => app.emit_to("bar", "live-job", rest),
         "W" => {
             let on = rest.trim() == "1";
             // Keeps the ears on while the bar is hidden.

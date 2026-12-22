@@ -5,13 +5,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::art::{Canvas, Rgba};
+use crate::art::Canvas;
 use crate::draw::{self, Scene, Shape, Surface};
 use crate::pic::{self, Path};
 
 /// Waiting parts worth this much time make the hand twice as fast.
 const HURRY_MS: f64 = 3000.0;
-const PEN: Rgba = Rgba::rgb(74, 52, 140, 1.0);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Turn {
@@ -193,15 +192,7 @@ impl Show {
         }
         // The pen, ahead of its line.
         if let Some(t) = pen {
-            let r = 5.5 * s.scale().max(0.5);
-            c.disc(t.0, t.1, r + 2.2, crate::art::WHITE.with_alpha(0.9));
-            c.disc(t.0, t.1, r, PEN);
-            c.disc(
-                t.0 - r * 0.3,
-                t.1 - r * 0.35,
-                r * 0.28,
-                crate::art::WHITE.with_alpha(0.75),
-            );
+            draw::pen_tip(c, s.scale(), t, 1.0);
         }
     }
 }
