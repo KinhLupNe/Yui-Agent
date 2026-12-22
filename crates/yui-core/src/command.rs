@@ -163,6 +163,8 @@ impl Command {
                 draw::Edit::Copy => "copy",
                 draw::Edit::Cut => "cut",
                 draw::Edit::Paste { .. } => "paste",
+                draw::Edit::Group(_) => "group",
+                draw::Edit::Paper(_) => "paper",
             },
         }
     }
@@ -318,6 +320,24 @@ pub fn parse_script(text: &str) -> Result<Vec<Line>, ParseError> {
 pub fn parse_line(line: &str) -> Result<Command, String> {
     if line.contains(['\n', '\r']) {
         return Err("mỗi dòng chỉ một lệnh".into());
+    }
+    // Pictures have a language of their own inside the quotes.
+    match line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "path" => return crate::pic::parse(line).map(|p| Command::Draw(draw::Shape::Path(Box::new(p)))),
+        "group" => return crate::pic::parse_group(line).map(|g| Command::Edit(draw::Edit::Group(g))),
+        "paper" => {
+            let c = line.split_whitespace().nth(1).unwrap_or("");
+            return draw::parse_color(c)
+                .map(|_| Command::Edit(draw::Edit::Paper(c.to_string())))
+                .ok_or_else(|| "paper: cần một màu, ví dụ paper #FFF8EC".into());
+        }
+        _ => {}
     }
     let tokens = tokenize(line)?;
     let Some((verb, args)) = tokens.split_first() else {

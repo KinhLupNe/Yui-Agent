@@ -34,6 +34,7 @@
 use std::fmt;
 
 use crate::art::{Canvas, Rgba};
+use crate::pic;
 
 /// Most shapes on screen at once (design 7.2, `draw_limit`).
 pub const MAX_SHAPES: usize = 24;
@@ -265,6 +266,9 @@ pub enum Shape {
         text: String,
         color: Option<String>,
     },
+    /// Curves with a colour inside and ink on them: a named part of a
+    /// picture ([`crate::pic`]).
+    Path(Box<pic::Path>),
 }
 
 /// Editing what is drawn (design 7.3): erase by sweeping, pick with a
@@ -282,6 +286,10 @@ pub enum Edit {
         x: i32,
         y: i32,
     },
+    /// Move, scale, turn or drop every part of a named thing.
+    Group(pic::Group),
+    /// The colour of the paper (a board has one, the screen does not).
+    Paper(String),
 }
 
 impl fmt::Display for Edit {
@@ -304,6 +312,8 @@ impl fmt::Display for Edit {
             Edit::Copy => write!(f, "copy"),
             Edit::Cut => write!(f, "cut"),
             Edit::Paste { x, y } => write!(f, "paste {x} {y}"),
+            Edit::Group(g) => write!(f, "{g}"),
+            Edit::Paper(c) => write!(f, "paper {c}"),
         }
     }
 }
@@ -321,6 +331,16 @@ impl Edit {
             Edit::Paste { x, y } => {
                 let (x, y) = p((*x, *y));
                 Edit::Paste { x, y }
+            }
+            Edit::Group(pic::Group {
+                name,
+                op: pic::Op::Move(x, y),
+            }) => {
+                let ((ox, oy), (tx, ty)) = (f(0.0, 0.0), f(*x, *y));
+                Edit::Group(pic::Group {
+                    name: name.clone(),
+                    op: pic::Op::Move(tx - ox, ty - oy),
+                })
             }
             e => e.clone(),
         }
@@ -418,6 +438,7 @@ impl Shape {
             Shape::Caption { .. } => "caption",
             Shape::Marker { .. } => "marker",
             Shape::Pin { .. } => "pin",
+            Shape::Path(_) => "path",
         }
     }
 
@@ -426,6 +447,7 @@ impl Shape {
     pub fn outline(&self) -> Option<Vec<(f64, f64)>> {
         let f = |v: Vec<(i32, i32)>| v.into_iter().map(|(x, y)| (x as f64, y as f64)).collect();
         Some(match self {
+            Shape::Path(p) => p.outline(),
             Shape::Box {
                 at: Anchor::Rect { x, y, w, h },
                 ..
@@ -495,6 +517,10 @@ impl Shape {
                 *y1 += dy;
                 *x2 += dx;
                 *y2 += dy;
+            }
+            Shape::Path(p) => {
+                let a = kurbo::Affine::translate((dx as f64, dy as f64));
+                **p = p.mapped(a, 1.0);
             }
             Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
         }
@@ -584,6 +610,12 @@ impl Shape {
                     l(dy);
                 }
             }
+            Shape::Path(q) => {
+                // Straight maps only: where the corners go says it all.
+                let (o, x, y) = (f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0));
+                let a = kurbo::Affine::new([x.0 - o.0, x.1 - o.1, y.0 - o.0, y.1 - o.1, o.0, o.1]);
+                **q = q.mapped(a, k);
+            }
             Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
         }
         Some(s)
@@ -615,7 +647,7 @@ impl Shape {
             | Shape::Marker { color, .. }
             | Shape::Pin { color, .. }
             | Shape::Platter { color, .. } => color.as_deref(),
-            Shape::Card { .. } | Shape::Caption { .. } => None,
+            Shape::Card { .. } | Shape::Caption { .. } | Shape::Path(_) => None,
         }
     }
 
@@ -674,6 +706,7 @@ impl fmt::Display for Shape {
                 Ok(())
             }
             Shape::Pin { x, y, text, .. } => write!(f, "pin {x} {y} {}", quote(text)),
+            Shape::Path(p) => write!(f, "{p}"),
         }?;
         if let Some(c) = self.color_name() {
             write!(f, " {c}")?;
@@ -1133,7 +1166,26 @@ impl Scene {
     }
 
     /// Add a shape; its id (`@id`), or `draw_limit`.
-    pub fn add(&mut self, shape: Shape, now_ms: f64) -> Result<u32, String> {
+    pub fn add(&mut self, mut shape: Shape, now_ms: f64) -> Result<u32, String> {
+        if let Shape::Path(p) = &mut shape
+            && let Some(to) = p.on.clone()
+            && let Some(q) = self.part(&to)
+        {
+            **p = p.joined(q);
+        }
+        // A part drawn again takes the place of the old one, under and over
+        // the same things.
+        if let Shape::Path(p) = &shape
+            && let Some(old) = self.shapes.iter_mut().find(|o| {
+                o.dying_ms.is_none() && matches!(&o.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(&p.name))
+            })
+        {
+            let id = old.id;
+            old.shape = shape;
+            old.born_ms = now_ms;
+            self.rejoin(id);
+            return Ok(id);
+        }
         if self
             .live()
             .filter(|p| !matches!(p.shape, Shape::Caption { .. }))
@@ -1154,7 +1206,30 @@ impl Scene {
             dying_ms: None,
             ttl_ms: self.draw_ttl_ms,
         });
+        // A leg may be written before the body that will cover its top.
+        self.rejoin(id);
         Ok(id)
+    }
+
+    fn part(&self, name: &str) -> Option<&pic::Path> {
+        self.live().find_map(|o| match &o.shape {
+            Shape::Path(b) if b.name.eq_ignore_ascii_case(name) => Some(&**b),
+            _ => None,
+        })
+    }
+
+    /// What is joined to a part that was drawn again follows it.
+    fn rejoin(&mut self, id: u32) {
+        let Some(Shape::Path(to)) = self.shapes.iter().find(|p| p.id == id).map(|p| p.shape.clone()) else {
+            return;
+        };
+        for p in self.shapes.iter_mut().filter(|p| p.dying_ms.is_none()) {
+            if let Shape::Path(q) = &mut p.shape
+                && q.on.as_ref().is_some_and(|o| o.eq_ignore_ascii_case(&to.name))
+            {
+                **q = q.joined(&to);
+            }
+        }
     }
 
     /// Show what Yui says. One caption at a time: a new one replaces the
@@ -1281,7 +1356,61 @@ impl Scene {
                 }
                 Ok(format!("đã dán thành {}", ids(&made)))
             }
+            Edit::Group(g) => self.regroup(g, now_ms),
+            Edit::Paper(_) => Err("paper: chỉ bảng vẽ mới có giấy".into()),
         }
+    }
+
+    /// Every live part of a named thing, changed together.
+    fn regroup(&mut self, g: &pic::Group, now_ms: f64) -> Result<String, String> {
+        let is =
+            |p: &Placed| p.dying_ms.is_none() && matches!(&p.shape, Shape::Path(q) if pic::belongs(&q.name, &g.name));
+        let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        let mut n = 0;
+        for q in self.shapes.iter().filter(|p| is(p)).filter_map(|p| p.shape.bounds()) {
+            b = (b.0.min(q.0), b.1.min(q.1), b.2.max(q.2), b.3.max(q.3));
+            n += 1;
+        }
+        if n == 0 {
+            let mut names: Vec<&str> = self
+                .live()
+                .filter_map(|p| match &p.shape {
+                    Shape::Path(q) => q.name.split('/').next(),
+                    _ => None,
+                })
+                .collect();
+            names.dedup();
+            return Err(format!(
+                "không có phần nào tên \"{}\"; đang có: {}",
+                g.name,
+                names.join(", ")
+            ));
+        }
+        match g.op {
+            pic::Op::Front | pic::Op::Back => {
+                let (mine, rest): (Vec<Placed>, Vec<Placed>) = self.shapes.drain(..).partition(|p| is(p));
+                let (first, last) = if g.op == pic::Op::Back {
+                    (mine, rest)
+                } else {
+                    (rest, mine)
+                };
+                self.shapes = first.into_iter().chain(last).collect();
+            }
+            pic::Op::Drop => {
+                for p in self.shapes.iter_mut().filter(|p| is(p)) {
+                    p.dying_ms = Some(now_ms);
+                }
+            }
+            _ => {
+                let (a, k) = pic::affine(&g.op, b);
+                for p in self.shapes.iter_mut().filter(|p| is(p)) {
+                    if let Shape::Path(q) = &mut p.shape {
+                        **q = q.mapped(a, k);
+                    }
+                }
+            }
+        }
+        Ok(format!("đã sửa {n} phần của \"{}\"", g.name))
     }
 
     pub fn clear(&mut self, now_ms: f64) {
@@ -1668,6 +1797,12 @@ fn ring_around(
     }
 }
 
+/// Where a surface puts its units.
+fn affine(s: &dyn Surface) -> kurbo::Affine {
+    let (ox, oy) = s.map(0.0, 0.0);
+    kurbo::Affine::translate((ox, oy)) * kurbo::Affine::scale(s.zoom())
+}
+
 pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f32) {
     let k = s.scale();
     let col = shape.color().with_alpha(alpha);
@@ -1690,6 +1825,7 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
                 chip(c, s, l, x - m, y + h + m + 6.0 * k, alpha, Some(shape.color()));
             }
         }
+        Shape::Path(p) => pic::paint(c, p, affine(s), s.zoom(), None, alpha as f64, 1.0),
         Shape::Circle { x, y, r, .. } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
             let r = *r as f64 * s.zoom();
@@ -1918,6 +2054,16 @@ pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f
             Shape::Caption { text } => {
                 let shown = ((now_ms - p.born_ms) / 1000.0 * CAPTION_CPS).max(1.0) as usize;
                 render_caption(c, s, text, shown, a);
+            }
+            Shape::Path(q) => {
+                let to = affine(s);
+                // Drawn only where the part it belongs to is filled.
+                let part = q.within.as_ref().and_then(|name| scene.part(name));
+                let cover = part.and_then(|b| pic::inside(b, to, (c.w, c.h)));
+                if q.within.is_some() && cover.is_none() {
+                    continue;
+                }
+                pic::paint(c, q, to, s.zoom(), cover.as_ref(), a as f64, 1.0);
             }
             shape => render_shape(c, s, shape, a),
         }

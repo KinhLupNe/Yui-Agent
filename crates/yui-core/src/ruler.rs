@@ -119,6 +119,25 @@ impl Ruler {
     /// Lines with `@"names"` are not for this. `+dx,-dy` are real screen
     /// pixels and pass through.
     pub fn line(&self, line: &str, draw: bool) -> Result<String, String> {
+        match line.split_whitespace().next().unwrap_or("") {
+            "paper" => return Ok(line.to_string()),
+            // A picture's numbers are inside its curves.
+            "path" | "group" if draw => {
+                let (kx, ky) = match self {
+                    Ruler::Screen { iw, ih, .. } => (iw / UNIT, ih / UNIT),
+                    Ruler::Paper => (board::W / UNIT, board::W / UNIT),
+                };
+                let f = |x: f64, y: f64| (x * kx, y * ky);
+                return match crate::command::parse_line(line)? {
+                    crate::command::Command::Draw(s) => {
+                        Ok(s.mapped(&f, kx).map_or(line.to_string(), |s| s.to_string()))
+                    }
+                    crate::command::Command::Edit(e) => Ok(e.mapped(&f).to_string()),
+                    _ => Ok(line.to_string()),
+                };
+            }
+            _ => {}
+        }
         let (head, tail) = match line.find('"') {
             Some(i) => line.split_at(i),
             None => (line, ""),

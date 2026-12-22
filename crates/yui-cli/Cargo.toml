@@ -21,3 +21,6 @@ serde_json.workspace = true
 # SQLite compiled in (see yui-brain).
 default = ["sqlite-bundled"]
 sqlite-bundled = ["yui-brain/sqlite-bundled"]
+
+[dev-dependencies]
+png = "0.18.1"

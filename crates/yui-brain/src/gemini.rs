@@ -323,6 +323,12 @@ fn read_stream(
 
 impl Gemini {
     pub fn from_env() -> Result<Gemini, String> {
+        Self::waiting(Duration::from_secs(8))
+    }
+
+    /// The same, for a model that thinks before its first word: `first` is
+    /// how long it may take to begin.
+    pub fn waiting(first: Duration) -> Result<Gemini, String> {
         let keys = keys_from_env();
         if keys.is_empty() {
             return Err(
@@ -333,8 +339,8 @@ impl Gemini {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(8)))
             // An overloaded model can take many seconds to say so.
-            .timeout_recv_response(Some(Duration::from_secs(8)))
-            .timeout_global(Some(Duration::from_secs(120)));
+            .timeout_recv_response(Some(first))
+            .timeout_global(Some(Duration::from_secs(120).max(first * 3)));
         #[cfg(windows)]
         let builder = builder.tls_config(
             ureq::tls::TlsConfig::builder()

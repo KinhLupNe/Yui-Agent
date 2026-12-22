@@ -19,6 +19,7 @@ pub mod keys;
 pub mod log;
 pub mod manual;
 pub mod motion;
+pub mod pic;
 pub mod place;
 pub mod refs;
 pub mod ruler;

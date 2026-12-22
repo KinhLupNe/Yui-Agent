@@ -28,6 +28,8 @@ pub struct Board {
     pub version: u64,
     /// Changed since it was saved.
     pub dirty: bool,
+    /// The colour of the paper, when it is not the usual one.
+    paper: Option<String>,
     /// The board's own clock: every change moves it past the fades, so
     /// nothing is ever drawn half-faded.
     clock: f64,
@@ -48,6 +50,7 @@ impl Board {
             name: None,
             version: 0,
             dirty: false,
+            paper: None,
             clock: 0.0,
         }
     }
@@ -75,6 +78,10 @@ impl Board {
                 self.scene.clear(now);
                 Ok("đã xoá hết".into())
             }
+            Command::Edit(draw::Edit::Paper(c)) => {
+                self.paper = Some(c.clone());
+                Ok(format!("giấy màu {c}"))
+            }
             Command::Edit(e) => self.scene.edit(&e, now),
             other => Err(format!("bảng vẽ không nhận \"{}\"", other.verb())),
         }?;
@@ -94,6 +101,10 @@ impl Board {
         self.scene.describe()
     }
 
+    pub fn paper(&self) -> Rgba {
+        self.paper.as_deref().and_then(draw::parse_color).unwrap_or(PAPER)
+    }
+
     pub fn len(&self) -> usize {
         self.scene.describe().len()
     }
@@ -106,6 +117,9 @@ impl Board {
     pub fn to_text(&self) -> String {
         let mut out = String::from(HEADER);
         out.push('\n');
+        if let Some(c) = &self.paper {
+            out.push_str(&format!("paper {c}\n"));
+        }
         for l in self.describe() {
             // "@3 pen ..." -> "pen ..."
             out.push_str(l.split_once(' ').map_or(l.as_str(), |(_, rest)| rest));
@@ -133,7 +147,7 @@ impl Board {
 
     /// Draw the board onto `c` (any size: units are fitted in).
     pub fn render(&self, c: &mut Canvas, s: &mut dyn Surface) {
-        let px = pack(PAPER);
+        let px = pack(self.paper());
         c.px.iter_mut().for_each(|p| *p = px);
         draw::render(c, s, &self.scene, self.clock + draw::FADE_OUT_MS + draw::FADE_IN_MS);
     }
@@ -228,6 +242,41 @@ mod tests {
         assert_eq!(bad, 0);
         assert_eq!(back.to_text(), text);
         assert!(!back.dirty);
+    }
+
+    #[test]
+    fn a_picture_is_kept_part_by_part() {
+        let mut b = Board::new();
+        b.apply("paper #FFF8EC").unwrap();
+        b.apply("path \"gà/thân\" \"M 100 100 L 300 100 L 300 300 Z\" fill #F6E3C0")
+            .unwrap();
+        b.apply("path \"gà/mào\" \"M 200 60 L 240 60 L 240 100 Z\" fill #D94A38")
+            .unwrap();
+        b.apply("path \"cây\" \"M 600 60 L 640 60 L 640 100 Z\" fill #22AA55")
+            .unwrap();
+        // Drawn again: the same part, in the same place of the pile.
+        assert_eq!(
+            b.apply("path \"gà/thân\" \"M 100 100 L 320 100 L 300 300 Z\" fill #FFFFFF")
+                .unwrap(),
+            "@1"
+        );
+        assert_eq!(b.len(), 3);
+        assert!(b.apply("group \"gà\" move 50 0").unwrap().contains("2 phần"));
+        assert!(b.describe()[0].contains("M 150 100"));
+        assert!(b.apply("group \"vịt\" flip").unwrap_err().contains("gà, cây"));
+        // A part drawn before what it is on is joined when that comes.
+        b.apply("path \"vịt/chân\" \"M 900 520 L 900 600\" ink #E0A52E 10 on \"vịt/thân\"")
+            .unwrap();
+        b.apply("path \"vịt/thân\" \"M 800 400 L 1000 400 L 1000 500 L 800 500 Z\" fill #FFFFFF")
+            .unwrap();
+        let leg = b.describe().into_iter().find(|l| l.contains("chân")).unwrap();
+        assert!(leg.contains("M 900 48"), "{leg}");
+        b.apply("group \"vịt\" drop").unwrap();
+        let text = b.to_text();
+        let (back, bad) = Board::from_text(&text);
+        assert_eq!((bad, back.to_text()), (0, text));
+        b.apply("group \"gà\" drop").unwrap();
+        assert_eq!(b.len(), 1);
     }
 
     #[test]
