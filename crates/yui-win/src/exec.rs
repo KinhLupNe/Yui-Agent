@@ -570,9 +570,9 @@ impl Session {
         self.effect = false;
         self.emit(Stage::Received, None, None, None);
         let r = self.ready(&line.command).and_then(|_| {
-            state::set_acting(true);
+            state::set_using(state::Using::Both);
             let r = self.gate(&line.command).and_then(|_| self.line(&line.command));
-            state::set_acting(false);
+            state::set_using(state::Using::Nothing);
             r
         });
         match r {
@@ -748,7 +748,7 @@ impl Session {
         if !cmd.has_effect() || matches!(cmd, Command::Window { .. }) {
             return Ok(());
         }
-        if hook::ms_since_touch() < TOUCH_QUIET_MS {
+        if hook::ms_since(state::Using::Both) < TOUCH_QUIET_MS {
             state::pause();
             return Err(Fail::Halt(Halt::Paused));
         }

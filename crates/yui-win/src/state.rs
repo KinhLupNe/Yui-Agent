@@ -39,17 +39,27 @@ pub fn set_control(c: Control) {
     CONTROL.store(c as u8, Ordering::SeqCst);
 }
 
-/// Set while a command line runs. The user's own mouse and keyboard pause
-/// Yui only then: while the model thinks they are free to use the
-/// computer.
-static ACTING: AtomicBool = AtomicBool::new(false);
-
-pub fn set_acting(on: bool) {
-    ACTING.store(on, Ordering::SeqCst);
+/// What Yui is using at this moment. The user's own mouse and keyboard
+/// pause Yui only when they reach for the same thing: while the model
+/// thinks, or Yui draws or waits, they are free to use the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Using {
+    Nothing = 0,
+    Mouse = 1,
+    Keys = 2,
+    Both = 3,
 }
 
-pub fn acting() -> bool {
-    ACTING.load(Ordering::SeqCst)
+static USING: AtomicU8 = AtomicU8::new(Using::Nothing as u8);
+
+pub fn set_using(u: Using) {
+    USING.store(u as u8, Ordering::SeqCst);
+}
+
+/// Whether a touch of `by` is in the way of what Yui does.
+pub fn in_the_way(by: Using) -> bool {
+    USING.load(Ordering::SeqCst) & by as u8 != 0
 }
 
 /// Pause only from Driving (a pause never undoes a stop).

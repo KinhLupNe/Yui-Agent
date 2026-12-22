@@ -214,10 +214,11 @@ impl App {
                 if voice::is_stop(&t) {
                     self.note_stop();
                 }
-                self.replies.extend(r);
+                self.replies.extend(r.unwrap_or_default());
             }
             Event::Say(t) => {
                 let busy = self.ledger.running().map(|o| o.no);
+                self.ledger.talking(true);
                 let (said, r) = self.ledger.heard(&t, self.now);
                 self.ledger.talking(false);
                 match said {

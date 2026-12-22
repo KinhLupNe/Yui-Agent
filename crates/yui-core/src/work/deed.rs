@@ -195,8 +195,8 @@ pub fn key(lines: &str) -> String {
         .join("\n")
 }
 
-/// What the ledger has to know of a call: its key, and what doing it twice,
-/// late or after a failure would mean.
+/// What the ledger has to know of an `act`: its key, and what doing it
+/// twice, late or after a failure would mean.
 pub fn call(id: &str, lines: &str, seen: Ms) -> Call {
     let deeds: Vec<Deed> = lines
         .lines()
@@ -210,6 +210,8 @@ pub fn call(id: &str, lines: &str, seen: Ms) -> Call {
     let every = |f: &dyn Fn(&Deed) -> bool| !deeds.is_empty() && deeds.iter().all(f);
     Call {
         id: id.to_string(),
+        tool: "act".into(),
+        body: lines.to_string(),
         key: key(lines),
         blind: deeds.iter().any(|d| match d {
             Deed::Click { what, .. } | Deed::Set { what, .. } | Deed::Write { what, .. } | Deed::Move(what) => at(what),

@@ -76,6 +76,9 @@ pub struct Receipt {
 #[derive(Debug, Clone, Default)]
 pub struct Call {
     pub id: String,
+    /// The tool, and what it was called with, for whoever runs it.
+    pub tool: String,
+    pub body: String,
     /// What it asks for, in one spelling: two calls with the same key ask
     /// for the same thing.
     pub key: String,
@@ -129,6 +132,7 @@ pub enum May {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
     pub call: String,
+    pub tool: String,
     pub receipt: Receipt,
     pub news: bool,
 }
@@ -150,6 +154,9 @@ pub struct Ledger {
     locked: bool,
     /// The user is talking right now.
     talking: bool,
+    /// What they are saying is a request already: more of the same
+    /// sentence is not another one.
+    counted: bool,
     /// Why the running order must end.
     cut: Option<String>,
     /// When something last changed the screen, and which order did.
@@ -180,18 +187,25 @@ impl Ledger {
     /// The user began to speak, or fell silent.
     pub fn talking(&mut self, on: bool) {
         self.talking = on;
+        if on {
+            self.counted = false;
+        }
+    }
+
+    /// The sentence being said was taken in as a request.
+    pub fn counted(&self) -> bool {
+        self.counted
     }
 
     /// Words heard so far of a sentence that is not over: only an order to
-    /// stop is taken this early.
-    pub fn hearing(&mut self, text: &str, now: Ms) -> Vec<Reply> {
-        if voice::is_stop(text) || self.working() && voice::wants_stop(text) {
-            return self.stop("người dùng bảo dừng", now);
-        }
-        Vec::new()
+    /// stop is taken this early. None: it was no stop.
+    pub fn hearing(&mut self, text: &str, now: Ms) -> Option<Vec<Reply>> {
+        let stop = voice::is_stop(text) || self.working() && voice::wants_stop(text);
+        stop.then(|| self.stop("người dùng bảo dừng", now))
     }
 
-    /// A whole sentence of the user.
+    /// A sentence of the user, or all of it so far when a pause ended a
+    /// part of it.
     pub fn heard(&mut self, text: &str, now: Ms) -> (Said, Vec<Reply>) {
         if voice::is_stop(text) {
             return (Said::Stop, self.stop("người dùng bảo dừng", now));
@@ -203,6 +217,7 @@ impl Ledger {
             // Stop, and something new in the same breath.
             let replies = self.stop("người dùng bảo dừng rồi nói việc khác", now);
             self.open(now);
+            self.counted = true;
             return (Said::New, replies);
         }
         if self.working() && voice::is_change(text) {
@@ -217,10 +232,15 @@ impl Ledger {
             self.locked = false;
             self.opened = now;
             self.took_back = true;
+            self.counted = true;
             return (Said::Fix, replies);
         }
         let said = if self.working() { Said::More } else { Said::New };
-        self.open(now);
+        // A stop in the first half, a request in the second.
+        if !self.counted || self.locked {
+            self.open(now);
+        }
+        self.counted = true;
         (said, Vec::new())
     }
 
@@ -267,10 +287,11 @@ impl Ledger {
     /// A call of the model. The replies are for calls answered at once;
     /// with none, its receipt comes later.
     pub fn call(&mut self, call: Call, now: Ms) -> Vec<Reply> {
-        let id = call.id.clone();
+        let (id, tool) = (call.id.clone(), call.tool.clone());
         let at_once = |end, text: String| {
             vec![Reply {
                 call: id.clone(),
+                tool: tool.clone(),
                 receipt: Receipt {
                     end,
                     text,
@@ -434,6 +455,7 @@ impl Ledger {
         o.told = now;
         o.receipt = Some(receipt.clone());
         let calls = std::mem::take(&mut o.calls);
+        let tool = o.call.tool.clone();
         calls
             .into_iter()
             .map(|call| {
@@ -443,6 +465,7 @@ impl Ledger {
                 }
                 Reply {
                     call,
+                    tool: tool.clone(),
                     receipt: receipt.clone(),
                     news: gone.is_some(),
                 }
@@ -504,6 +527,14 @@ mod tests {
         }
     }
 
+    /// A new sentence, from its first word to its end.
+    fn said(l: &mut Ledger, text: &str, now: Ms) -> (Said, Vec<Reply>) {
+        l.talking(true);
+        let r = l.heard(text, now);
+        l.talking(false);
+        r
+    }
+
     fn ok() -> Receipt {
         Receipt {
             end: End::Reached,
@@ -515,7 +546,7 @@ mod tests {
     #[test]
     fn a_call_written_twice_runs_once_and_both_are_answered() {
         let mut l = Ledger::default();
-        assert_eq!(l.heard("mở một bảng trống", 0).0, Said::New);
+        assert_eq!(said(&mut l, "mở một bảng trống", 0).0, Said::New);
         assert!(l.call(call("a", "click blank"), 10).is_empty());
         let o = l.start().unwrap();
         // Again while it runs: the same order.
@@ -527,7 +558,7 @@ mod tests {
         let r = l.call(call("c", "click blank"), 5000);
         assert!(r[0].receipt.text.contains("ĐÃ LÀM RỒI"));
         // The user asks again: done again.
-        l.heard("mở thêm một bảng trống nữa", 6000);
+        said(&mut l, "mở thêm một bảng trống nữa", 6000);
         assert!(l.call(call("d", "click blank"), 6400).is_empty());
         assert!(l.start().is_some());
     }
@@ -535,10 +566,10 @@ mod tests {
     #[test]
     fn a_twin_that_crosses_the_next_sentence_is_still_a_twin() {
         let mut l = Ledger::default();
-        l.heard("thu nhỏ cửa sổ", 0);
+        said(&mut l, "thu nhỏ cửa sổ", 0);
         l.call(call("a", "window left"), 400);
         l.start().unwrap();
-        l.heard("mở một bảng trống", 1000);
+        said(&mut l, "mở một bảng trống", 1000);
         l.call(call("b", "window left"), 1050);
         assert_eq!(l.orders.len(), 1);
         // Late enough to be an answer: it was asked for again.
@@ -549,7 +580,7 @@ mod tests {
     #[test]
     fn next_can_be_pressed_three_times_but_not_by_accident() {
         let mut l = Ledger::default();
-        l.heard("sang ba trang", 0);
+        said(&mut l, "sang ba trang", 0);
         let next = |id: &str| Call {
             repeats: true,
             ..call(id, "click next")
@@ -566,10 +597,10 @@ mod tests {
     #[test]
     fn a_named_order_waits_as_long_as_it_takes() {
         let mut l = Ledger::default();
-        l.heard("mở Excel", 0);
+        said(&mut l, "mở Excel", 0);
         l.call(call("a", "open"), 0);
         let a = l.start().unwrap();
-        assert_eq!(l.heard("chọn ô B2", 100).0, Said::More);
+        assert_eq!(said(&mut l, "chọn ô B2", 100).0, Said::More);
         assert!(l.call(call("b", "click B2"), 200).is_empty());
         l.finish(a.no, ok(), true, 60_000);
         assert_eq!(l.start().unwrap().call.key, "click B2");
@@ -578,7 +609,7 @@ mod tests {
     #[test]
     fn numbers_need_a_picture_from_after_the_last_change() {
         let mut l = Ledger::default();
-        l.heard("bấm chỗ đó", 0);
+        said(&mut l, "bấm chỗ đó", 0);
         l.call(call("a", "open"), 0);
         let a = l.start().unwrap();
         let blind = |id: &str, seen| Call {
@@ -596,7 +627,7 @@ mod tests {
     #[test]
     fn a_correction_ends_the_old_wish_and_only_that() {
         let mut l = Ledger::default();
-        l.heard("gõ về Hà Nội", 0);
+        said(&mut l, "gõ về Hà Nội", 0);
         l.call(call("a", "type 1"), 0);
         l.call(call("b", "type 2"), 0);
         let a = l.start().unwrap();
@@ -604,7 +635,7 @@ mod tests {
         l.talking(true);
         assert_eq!(l.may(a.no), May::Hold);
         l.talking(false);
-        let (said, dropped) = l.heard("không phải, gõ về Huế", 50);
+        let (said, dropped) = said(&mut l, "không phải, gõ về Huế", 50);
         assert_eq!((said, dropped.len()), (Said::Fix, 1));
         assert!(matches!(l.may(a.no), May::No(_)));
         // Written before the correction was heard.
@@ -618,12 +649,12 @@ mod tests {
     #[test]
     fn more_words_do_not_end_anything() {
         let mut l = Ledger::default();
-        l.heard("gõ một đoạn", 0);
+        said(&mut l, "gõ một đoạn", 0);
         l.call(call("a", "x"), 0);
         l.call(call("b", "y"), 0);
         let a = l.start().unwrap();
         for t in ["ừ đúng rồi", "xong thì cho mình biết nhé"] {
-            assert!(l.heard(t, 10).1.is_empty());
+            assert!(said(&mut l, t, 10).1.is_empty());
             assert_eq!(l.may(a.no), May::Go, "{t}");
         }
         l.finish(a.no, ok(), true, 20);
@@ -633,26 +664,38 @@ mod tests {
     #[test]
     fn after_a_stop_nothing_runs_until_a_new_request() {
         let mut l = Ledger::default();
-        l.heard("điền bảng", 0);
+        said(&mut l, "điền bảng", 0);
         l.call(call("a", "x"), 0);
         l.call(call("b", "y"), 0);
         let a = l.start().unwrap();
         // From the first words, before the sentence is over.
-        let r = l.hearing("Thôi dừng", 10);
+        let r = l.hearing("Thôi dừng", 10).unwrap();
         assert_eq!(r.len(), 1);
         assert!(matches!(l.may(a.no), May::No(_)));
         l.finish(a.no, ok(), true, 20);
-        assert_eq!(l.heard("Thôi dừng dừng dừng.", 30).0, Said::Stop);
+        assert_eq!(said(&mut l, "Thôi dừng dừng dừng.", 30).0, Said::Stop);
         assert_eq!(l.call(call("c", "z"), 40)[0].receipt.end, End::Dropped);
         assert!(l.start().is_none());
-        l.heard("mở Chrome", 50);
+        said(&mut l, "mở Chrome", 50);
         assert!(l.call(call("d", "z"), 400).is_empty() && l.start().is_some());
+    }
+
+    #[test]
+    fn two_halves_of_a_sentence_are_one_request() {
+        let mut l = Ledger::default();
+        l.talking(true);
+        l.heard("mở Excel", 0);
+        l.heard("mở Excel rồi chọn ô B2", 900);
+        assert_eq!(l.request(), (1, 0));
+        l.talking(true);
+        l.heard("ghi 100", 2000);
+        assert_eq!(l.request(), (2, 0));
     }
 
     #[test]
     fn only_the_same_part_of_the_computer_is_in_the_way() {
         let mut l = Ledger::default();
-        l.heard("gõ", 0);
+        said(&mut l, "gõ", 0);
         l.call(call("a", "x"), 0);
         let a = l.start().unwrap();
         l.touched(Scope::Pointer, Scope::Keyboard);
@@ -665,7 +708,7 @@ mod tests {
     #[test]
     fn what_leans_on_a_failed_order_is_dropped() {
         let mut l = Ledger::default();
-        l.heard("ghi 100 vào B2", 0);
+        said(&mut l, "ghi 100 vào B2", 0);
         l.call(call("a", "click B2"), 0);
         let types = Call {
             leans: true,
@@ -687,7 +730,7 @@ mod tests {
     #[test]
     fn choosing_a_again_after_b_is_done_again() {
         let mut l = Ledger::default();
-        l.heard("so hai ô", 0);
+        said(&mut l, "so hai ô", 0);
         let choose = |id: &str, key: &str| Call {
             safe: true,
             ..call(id, key)
@@ -703,7 +746,7 @@ mod tests {
     #[test]
     fn a_forgotten_call_is_told_as_news() {
         let mut l = Ledger::default();
-        l.heard("mở Excel", 0);
+        said(&mut l, "mở Excel", 0);
         l.call(call("a", "x"), 0);
         let a = l.start().unwrap();
         l.forget(&["a".into(), "zzz".into()]);
