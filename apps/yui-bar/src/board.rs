@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use yui_core::art::Canvas;
 use yui_core::board::{self, Board, BoardSurface, Fit};
@@ -40,6 +40,7 @@ fn dir() -> Option<PathBuf> {
 }
 
 pub fn open_window(app: &AppHandle) {
+    OPEN.store(true, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("board") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -52,6 +53,7 @@ pub fn open_window(app: &AppHandle) {
         .min_inner_size(640.0, 460.0)
         .build()
     else {
+        OPEN.store(false, Ordering::SeqCst);
         return;
     };
     // A moved window moves its paper: tell yui.exe once the move settles.
@@ -72,7 +74,12 @@ pub fn open_window(app: &AppHandle) {
 
 static MOVES: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the board shows: the window itself is still there for a moment
+/// after it was told to close, and Yui was told it was still open.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
 fn close_window(app: &AppHandle) {
+    OPEN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("board") {
         let _ = w.close();
     }
@@ -111,7 +118,7 @@ fn info(app: &AppHandle) -> Info {
         version: b.version,
         dirty: b.dirty,
         files: files(),
-        open: app.get_webview_window("board").is_some(),
+        open: OPEN.load(Ordering::SeqCst) && app.get_webview_window("board").is_some(),
     }
 }
 
@@ -319,6 +326,7 @@ pub fn board_new(app: AppHandle) {
 /// The window closed: Yui must stop drawing on it.
 #[tauri::command]
 pub fn board_closed(app: AppHandle) {
+    OPEN.store(false, Ordering::SeqCst);
     *app.state::<Boards>().view.lock().unwrap() = None;
     changed(&app, "người dùng đóng bảng vẽ");
 }

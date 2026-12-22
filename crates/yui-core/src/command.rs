@@ -22,6 +22,7 @@
 
 use crate::draw::{self, Shape};
 use crate::keys::{self, Chord};
+use crate::place::{self, Place};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,6 +95,12 @@ pub enum Command {
     Open {
         what: String,
     },
+    /// Put a window somewhere: `window "Bảng vẽ" aside`. None = the window
+    /// being worked on. Asks Windows directly: no mouse, any window.
+    Window {
+        name: Option<String>,
+        to: Place,
+    },
     /// Say something to the user (printed now, spoken in phase 4).
     Say {
         text: String,
@@ -137,6 +144,7 @@ impl Command {
             Command::Press { .. } => "press",
             Command::Wait { .. } | Command::WaitUser { .. } => "wait",
             Command::Open { .. } => "open",
+            Command::Window { .. } => "window",
             Command::Say { .. } => "say",
             Command::Done { .. } => "done",
             Command::Confirm { .. } => "confirm",
@@ -224,6 +232,10 @@ impl fmt::Display for Command {
             Command::Wait { ms } => write!(f, "wait {ms}"),
             Command::WaitUser { hint } => write!(f, "wait {}", quote(hint)),
             Command::Open { what } => write!(f, "open {}", quote(what)),
+            Command::Window { name, to } => match name {
+                Some(n) => write!(f, "window {} {to}", quote(n)),
+                None => write!(f, "window {to}"),
+            },
             Command::Say { text } => write!(f, "say {}", quote(text)),
             Command::Done { summary } => write!(f, "done {}", quote(summary)),
             Command::Confirm { what } => write!(f, "confirm {}", quote(what)),
@@ -391,6 +403,20 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             }
             Command::Open {
                 what: what.trim().to_string(),
+            }
+        }
+        "window" => {
+            let name = match a.peek() {
+                Some(Tok::Str(_)) => Some(a.string("window")?.trim().to_string()).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let mut words = Vec::new();
+            while let Some(w) = a.opt_word() {
+                words.push(w);
+            }
+            Command::Window {
+                name,
+                to: place::parse(&words)?,
             }
         }
         "say" => Command::Say { text: a.string("say")? },

@@ -24,7 +24,11 @@ pub mod mic;
 #[cfg(windows)]
 pub mod mover;
 #[cfg(windows)]
+pub mod names;
+#[cfg(windows)]
 pub mod overlay;
+#[cfg(windows)]
+pub mod place;
 #[cfg(windows)]
 pub mod shell;
 #[cfg(windows)]

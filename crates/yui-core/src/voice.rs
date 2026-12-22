@@ -416,6 +416,45 @@ pub fn is_stop(text: &str) -> bool {
     WORDS.iter().any(|w| fold(w) == t)
 }
 
+/// The user changes what they asked for while Yui works ("không phải, dòng
+/// dưới cơ", "khoan đã"): what is not done yet must not go on. Anything
+/// else they say does not stop the work. Accents matter here: "nhầm" is a
+/// correction, "nhắm" is not.
+pub fn is_change(text: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "không phải",
+        "ko phải",
+        "nhầm",
+        "sai rồi",
+        "à không",
+        "ý tôi là",
+        "ý mình là",
+        "ý tao là",
+        "sửa lại",
+        "đổi lại",
+        "thay vì",
+        "thay vào đó",
+        "đừng",
+        "khoan",
+        "đợi đã",
+        "chờ đã",
+        "đợi chút",
+        "chờ chút",
+        "bỏ qua",
+        "wait",
+        "no no",
+        "not that",
+    ];
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    let t = format!(" {} ", words.join(" "));
+    WORDS.iter().any(|w| t.contains(&format!(" {w} ")))
+}
+
 /// A WAV file (16-bit mono PCM) of the samples.
 pub fn wav(samples: &[i16]) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
@@ -590,6 +629,29 @@ mod tests {
         assert!(is_stop("Stop."));
         assert!(!is_stop("dừng nhạc trên YouTube"));
         assert!(!is_stop("mở Chrome"));
+    }
+
+    #[test]
+    fn only_a_correction_changes_the_work_under_way() {
+        for t in [
+            "Không phải, dòng dưới cơ",
+            "à không, tô màu xanh",
+            "nhầm rồi",
+            "khoan đã",
+            "đừng gửi",
+            "thay vì Chrome thì mở Edge",
+        ] {
+            assert!(is_change(t), "{t}");
+        }
+        for t in [
+            "tô thêm dòng dưới nữa nhé",
+            "nhắm vào giữa",
+            "ừ đúng rồi",
+            "xong thì mở Notepad",
+            "",
+        ] {
+            assert!(!is_change(t), "{t}");
+        }
     }
 
     #[test]

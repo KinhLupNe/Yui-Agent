@@ -1,6 +1,6 @@
 # Thử phần định vị nút (theo button_plan)
 
-Yui giờ chỉ nhìn ảnh màn hình để tìm nút. Nó không đọc cây nút của Windows nữa. Mọi bước dưới đây làm trong app: mở Yui, bấm Ctrl+Alt+Y rồi nói (hoặc gõ vào thanh Yui).
+Yui hỏi thẳng app xem nút đó tên gì, dòng chữ đó nằm ở đâu. App không trả lời được thì Yui mới nhìn ảnh màn hình (xem thêm [test-vong-lam-viec.md](test-vong-lam-viec.md)). Mọi bước dưới đây làm trong app: mở Yui, bấm Ctrl+Alt+Y rồi nói (hoặc gõ vào thanh Yui).
 
 ## 1. Khoanh một thứ ngoài cửa sổ đang mở
 1. Để icon Claude (hoặc Chrome) hiện dưới taskbar.

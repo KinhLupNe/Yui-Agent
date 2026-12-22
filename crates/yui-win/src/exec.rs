@@ -30,6 +30,7 @@ use yui_core::draw::Shape;
 use yui_core::gate::{self, Risk};
 use yui_core::log::{Event, Log, Space, Stage};
 use yui_core::motion::{Flight, Speed};
+use yui_core::place::Place;
 use yui_core::table::{self, Element};
 use yui_core::typing::{self, Method};
 use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
@@ -283,6 +284,17 @@ impl Session {
         self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)
     }
 
+    /// The newest frame with Yui's own drawings on it, as the user sees the
+    /// screen (the drawings are hidden from capture).
+    pub fn as_seen(&self, wait: Duration) -> Option<Vec<u8>> {
+        self.screenshot(wait)?;
+        let k = self.eyes.as_ref()?.frames().latest()?;
+        match layer1::onto(&k.frame) {
+            Some(f) => yui_core::frame::jpeg(&f, yui_core::frame::JPEG_QUALITY).ok(),
+            None => yui_core::frame::jpeg(&k.frame, yui_core::frame::JPEG_QUALITY).ok(),
+        }
+    }
+
     /// Wait until the screen shows a change made after the last action
     /// (design 3.4), at most `timeout`. True if it changed, or if there is
     /// nothing to wait for.
@@ -418,6 +430,15 @@ impl Session {
             return Err("đã dừng hẳn".into());
         }
         focus::focus(self.target)?;
+        self.begin_quiet()
+    }
+
+    /// The same without bringing the target forward: for drawing and for
+    /// moving windows, which leave the apps where they are.
+    pub fn begin_quiet(&mut self) -> Result<(), String> {
+        if state::control() == Control::Stopped {
+            return Err("đã dừng hẳn".into());
+        }
         state::set_control(Control::Driving);
         overlay::show(true);
         if let Some(e) = &self.eyes {
@@ -652,7 +673,8 @@ impl Session {
     /// while the model was thinking. Still busy with it (input in the last
     /// TOUCH_QUIET_MS) means pause; otherwise bring the target back in front.
     fn ready(&mut self, cmd: &Command) -> Result<(), Fail> {
-        if !cmd.has_effect() {
+        // Moving a window uses neither the mouse nor the focus.
+        if !cmd.has_effect() || matches!(cmd, Command::Window { .. }) {
             return Ok(());
         }
         if hook::ms_since_touch() < TOUCH_QUIET_MS {
@@ -776,7 +798,8 @@ impl Session {
         let mut expect = Expect::AnyChange;
         // The baseline is taken just before the first effect.
         let mut verifier: Option<Verifier> = None;
-        let verify = self.opts.verify && cmd.has_effect() && !matches!(cmd, Command::Open { .. });
+        let verify =
+            self.opts.verify && cmd.has_effect() && !matches!(cmd, Command::Open { .. } | Command::Window { .. });
         let mut baseline = |s: &mut Session, field: Option<&Element>, expect: Expect| {
             if verify {
                 let fp = s.uia.fingerprint(s.target, field);
@@ -928,6 +951,25 @@ impl Session {
                     }
                     None => note = Some(format!("{label}; chưa thấy cửa sổ mới")),
                 }
+            }
+            Command::Window { name, to } => {
+                halt_check()?;
+                let w = match name {
+                    Some(n) => crate::place::find(n)?,
+                    None => self.target,
+                };
+                let at = match to {
+                    Place::At { x, y } => {
+                        let p = self.frame.to_physical(*x, *y)?;
+                        Some((p.0.round() as i32, p.1.round() as i32))
+                    }
+                    _ => None,
+                };
+                // Out of the way of the window being worked on.
+                let avoid =
+                    (w != self.target && focus::visible(self.target)).then(|| crate::place::seen_rect(self.target));
+                self.effect = true;
+                note = Some(crate::place::put(w, *to, avoid, at)?);
             }
             Command::Say { text } => layer1::say(text),
             Command::Done { .. } => {}

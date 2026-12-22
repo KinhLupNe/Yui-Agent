@@ -174,6 +174,45 @@ pub fn busy() -> bool {
     with(|l| !l.scene.is_empty())
 }
 
+/// A screen frame with Yui's drawings (not the captions) put on it. None
+/// when nothing is drawn or the frame is not the one drawn on.
+pub fn onto(f: &Rgb) -> Option<Rgb> {
+    let view = with(|l| {
+        let any = l
+            .scene
+            .shapes()
+            .iter()
+            .any(|p| !matches!(p.shape, Shape::Caption { .. }));
+        l.view.clone().filter(|_| any)
+    })?;
+    let r = view.frame.region;
+    if f.width != r.w.max(1) as usize || f.height != r.h.max(1) as usize {
+        return None;
+    }
+    let mut c = Canvas::new(f.width, f.height);
+    let (mut cache, mut backdrops) = (MaskCache::new(), BackdropCache::new());
+    let mut t = Target {
+        view: &view,
+        origin: (r.x, r.y),
+        cache: &mut cache,
+        backdrops: &mut backdrops,
+    };
+    // A second later, so a shape drawn just now is already full.
+    let at = now_ms() + 1000.0;
+    with(|l| draw::render_part(&mut c, &mut t, &l.scene, at, Some(false)));
+    let mut out = f.clone();
+    for (p, d) in c.px.iter().zip(out.data.chunks_exact_mut(3)) {
+        let a = p >> 24;
+        if a > 0 {
+            for (i, v) in d.iter_mut().enumerate() {
+                let s = (p >> (16 - 8 * i)) & 0xFF;
+                *v = (s + *v as u32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
 type MaskCache = std::collections::HashMap<(String, u64, bool), Mask>;
 
 /// Blurred backdrops by panel rectangle: (frame seq, made at, backdrop).

@@ -3,6 +3,8 @@
 //! ```text
 //! box #N ["nhãn"] | box X Y W H ["nhãn"]    frame a target (prefer #N)
 //! circle X Y R                              a circle
+//! circle X Y W H ["nhãn"]                   an oval around that box
+//! highlight X Y W H                         highlighter over exactly that box
 //! line X1 Y1 X2 Y2                          a straight line
 //! arrow X1 Y1 X2 Y2 ["nhãn"]                a curved arrow to the second point
 //! step K X Y ["nhãn"]                       numbered step badge
@@ -165,6 +167,25 @@ pub enum Shape {
     Oval {
         on: u32,
         label: Option<String>,
+        color: Option<String>,
+    },
+    /// `circle X Y W H`: a hand-drawn oval around a box on the image (the
+    /// real frame of a thing found by name: a wide title, a button).
+    Ring {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        label: Option<String>,
+        color: Option<String>,
+    },
+    /// `highlight X Y W H`: highlighter ink over exactly that box, so a line
+    /// of text is covered top to bottom whatever its size.
+    Highlight {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
         color: Option<String>,
     },
     Line {
@@ -384,7 +405,8 @@ impl Shape {
     pub fn verb(&self) -> &'static str {
         match self {
             Shape::Box { .. } => "box",
-            Shape::Circle { .. } | Shape::Oval { .. } => "circle",
+            Shape::Circle { .. } | Shape::Oval { .. } | Shape::Ring { .. } => "circle",
+            Shape::Highlight { .. } => "highlight",
             Shape::Line { .. } => "line",
             Shape::Arrow { .. } => "arrow",
             Shape::Step { .. } => "step",
@@ -407,13 +429,25 @@ impl Shape {
             Shape::Box {
                 at: Anchor::Rect { x, y, w, h },
                 ..
-            } => f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)]),
+            }
+            | Shape::Highlight { x, y, w, h, .. } => {
+                f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)])
+            }
             Shape::Circle { x, y, r, .. } => (0..=24)
                 .map(|i| {
                     let a = i as f64 / 24.0 * std::f64::consts::TAU;
                     (*x as f64 + *r as f64 * a.cos(), *y as f64 + *r as f64 * a.sin())
                 })
                 .collect(),
+            Shape::Ring { x, y, w, h, .. } => {
+                let (cx, cy) = (*x as f64 + *w as f64 / 2.0, *y as f64 + *h as f64 / 2.0);
+                (0..=24)
+                    .map(|i| {
+                        let a = i as f64 / 24.0 * std::f64::consts::TAU;
+                        (cx + *w as f64 / 2.0 * a.cos(), cy + *h as f64 / 2.0 * a.sin())
+                    })
+                    .collect()
+            }
             Shape::Line { x1, y1, x2, y2, .. } | Shape::Arrow { x1, y1, x2, y2, .. } => f(vec![(*x1, *y1), (*x2, *y2)]),
             Shape::Platter { x1, y1, x2, y2, .. } => {
                 f(vec![(*x1, *y1), (*x2, *y1), (*x2, *y2), (*x1, *y2), (*x1, *y1)])
@@ -442,6 +476,8 @@ impl Shape {
                 ..
             }
             | Shape::Circle { x, y, .. }
+            | Shape::Ring { x, y, .. }
+            | Shape::Highlight { x, y, .. }
             | Shape::Step { on: None, x, y, .. }
             | Shape::Label { x, y, .. }
             | Shape::Card { x, y, .. }
@@ -517,7 +553,9 @@ impl Shape {
             Shape::Box {
                 at: Anchor::Rect { x, y, w, h },
                 ..
-            } => {
+            }
+            | Shape::Ring { x, y, w, h, .. }
+            | Shape::Highlight { x, y, w, h, .. } => {
                 p(x, y);
                 l(w);
                 l(h);
@@ -565,6 +603,8 @@ impl Shape {
         match self {
             Shape::Box { color, .. }
             | Shape::Circle { color, .. }
+            | Shape::Ring { color, .. }
+            | Shape::Highlight { color, .. }
             | Shape::Oval { color, .. }
             | Shape::Line { color, .. }
             | Shape::Arrow { color, .. }
@@ -580,7 +620,7 @@ impl Shape {
     }
 
     pub fn color(&self) -> Rgba {
-        let default = if let Shape::Marker { .. } = self {
+        let default = if let Shape::Marker { .. } | Shape::Highlight { .. } = self {
             crate::art::AMBER
         } else {
             crate::art::ACCENT
@@ -602,6 +642,8 @@ impl fmt::Display for Shape {
                 Anchor::Rect { x, y, w, h } => write!(f, "box {x} {y} {w} {h}{}", opt(label)),
             },
             Shape::Circle { x, y, r, .. } => write!(f, "circle {x} {y} {r}"),
+            Shape::Ring { x, y, w, h, label, .. } => write!(f, "circle {x} {y} {w} {h}{}", opt(label)),
+            Shape::Highlight { x, y, w, h, .. } => write!(f, "highlight {x} {y} {w} {h}"),
             Shape::Oval { on, label, .. } => write!(f, "circle #{on}{}", opt(label)),
             Shape::Line { x1, y1, x2, y2, .. } => write!(f, "line {x1} {y1} {x2} {y2}"),
             Shape::Arrow {
@@ -821,6 +863,34 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
             }
         }
         _ if element.is_some() => return Err(format!("{verb}: chỉ box, circle và step nhận #N")),
+        "circle" if nums.len() == 4 => {
+            let v = need(4)?;
+            if v[2] <= 0 || v[3] <= 0 {
+                return Err("circle: rộng và cao phải lớn hơn 0".into());
+            }
+            Shape::Ring {
+                x: v[0],
+                y: v[1],
+                w: v[2],
+                h: v[3],
+                label,
+                color,
+            }
+        }
+        "highlight" => {
+            no_label(&label)?;
+            let v = need(4)?;
+            if v[2] <= 0 || v[3] <= 0 {
+                return Err("highlight: rộng và cao phải lớn hơn 0".into());
+            }
+            Shape::Highlight {
+                x: v[0],
+                y: v[1],
+                w: v[2],
+                h: v[3],
+                color,
+            }
+        }
         "circle" => {
             no_label(&label)?;
             let v = need(3)?;
@@ -968,8 +1038,20 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
 }
 
 /// Verbs that draw.
-pub const VERBS: [&str; 12] = [
-    "box", "circle", "line", "arrow", "step", "label", "card", "pen", "text", "platter", "marker", "pin",
+pub const VERBS: [&str; 13] = [
+    "box",
+    "circle",
+    "line",
+    "arrow",
+    "step",
+    "label",
+    "card",
+    "pen",
+    "text",
+    "platter",
+    "marker",
+    "pin",
+    "highlight",
 ];
 
 /// How fast a caption is typed out, characters a second.
@@ -1522,6 +1604,70 @@ fn chip(c: &mut Canvas, s: &mut dyn Surface, t: &str, x: f64, y: f64, alpha: f32
 }
 
 /// Draw one shape at `alpha`.
+/// A hand-drawn loop with round ends and long flat sides, its end crossing
+/// its start a little like a pen's.
+fn capsule(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<(f64, f64)> {
+    use std::f64::consts::PI;
+    let flat = (rx - ry).max(0.0);
+    // Clockwise from the top left: top side, right end, bottom, left end.
+    let mut pts = vec![(cx - flat, cy - ry), (cx, cy - ry * 1.04), (cx + flat, cy - ry)];
+    for i in 1..16 {
+        let a = -PI / 2.0 + PI * i as f64 / 16.0;
+        pts.push((cx + flat + ry * a.cos(), cy + ry * a.sin()));
+    }
+    pts.extend([(cx + flat, cy + ry), (cx, cy + ry * 1.04), (cx - flat, cy + ry)]);
+    for i in 1..16 {
+        let a = PI / 2.0 + PI * i as f64 / 16.0;
+        pts.push((cx - flat + ry * a.cos(), cy + ry * a.sin()));
+    }
+    // Over the start, a hair above it.
+    pts.push((cx - flat, cy - ry * 1.08));
+    pts.push((cx - flat + (flat * 0.12).min(ry * 2.0), cy - ry * 1.12));
+    pts
+}
+
+/// A hand-drawn oval around a rectangle in canvas pixels, with a halo so it
+/// reads on any background.
+fn ring_around(
+    c: &mut Canvas,
+    s: &mut dyn Surface,
+    (x, y, w, h): (f64, f64, f64, f64),
+    label: Option<&str>,
+    color: Rgba,
+    alpha: f32,
+) {
+    let k = s.scale();
+    let width = STROKE * k;
+    // Air around the thing. An oval around a long line of text would cut
+    // the lines above and below or miss its ends: that gets a capsule.
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let pts = if w > h * 5.0 {
+        capsule(
+            cx,
+            cy,
+            w / 2.0 + 10.0 * k,
+            h / 2.0 + (h * 0.22).clamp(3.0 * k, 10.0 * k),
+        )
+    } else {
+        oval(
+            cx,
+            cy,
+            w / 2.0 + (10.0 * k).max(w * 0.12).min(60.0 * k),
+            h / 2.0 + (8.0 * k).max(h * 0.3).min(30.0 * k),
+        )
+    };
+    polyline(
+        c,
+        &pts,
+        width * 1.4 + 3.0 * k,
+        crate::art::WHITE.with_alpha(alpha * 0.55),
+    );
+    polyline(c, &pts, width * 1.4, color.with_alpha(alpha));
+    if let Some(l) = label {
+        chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(color));
+    }
+}
+
 pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f32) {
     let k = s.scale();
     let col = shape.color().with_alpha(alpha);
@@ -1558,23 +1704,30 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             c.ring(cx, cy, r, width * 1.4, col);
         }
         Shape::Oval { on, label, .. } => {
-            let Some((x, y, w, h)) = s.element(*on) else { return };
-            let pts = oval(
-                x + w / 2.0,
-                y + h / 2.0,
-                w / 2.0 + (10.0 * k).max(w * 0.12),
-                h / 2.0 + (8.0 * k).max(h * 0.3),
+            let Some(rect) = s.element(*on) else { return };
+            ring_around(c, s, rect, label.as_deref(), shape.color(), alpha);
+        }
+        Shape::Ring { x, y, w, h, label, .. } => {
+            let (x0, y0) = s.map(*x as f64, *y as f64);
+            let (x1, y1) = s.map((*x + *w) as f64, (*y + *h) as f64);
+            ring_around(c, s, (x0, y0, x1 - x0, y1 - y0), label.as_deref(), shape.color(), alpha);
+        }
+        Shape::Highlight { x, y, w, h, .. } => {
+            let (x0, y0) = s.map(*x as f64, *y as f64);
+            let (x1, y1) = s.map((*x + *w) as f64, (*y + *h) as f64);
+            // A little past the letters on both sides, like a real pen.
+            let (px, py) = (4.0 * k, 1.5 * k);
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (hw, hh) = ((x1 - x0) / 2.0 + px, (y1 - y0) / 2.0 + py);
+            let r = (4.0 * k).min(hh).min(hw);
+            c.fill_sdf(
+                (cx - hw - 1.0, cy - hh - 1.0, cx + hw + 1.0, cy + hh + 1.0),
+                shape.color().with_alpha(MARKER_ALPHA * alpha),
+                |qx, qy| {
+                    let (dx, dy) = ((qx - cx).abs() - hw + r, (qy - cy).abs() - hh + r);
+                    (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r
+                },
             );
-            polyline(
-                c,
-                &pts,
-                width * 1.4 + 3.0 * k,
-                crate::art::WHITE.with_alpha(alpha * 0.55),
-            );
-            polyline(c, &pts, width * 1.4, col);
-            if let Some(l) = label {
-                chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(shape.color()));
-            }
         }
         Shape::Line { x1, y1, x2, y2, .. } => {
             segment(

@@ -44,11 +44,17 @@ HOW TO TALK
 
 HOW TO ACT
 - Act as soon as the intent is clear, even mid-sentence, for harmless things. For a task that takes a while, say one short sentence first ("Để mình mở Chrome nhé"), then act.
-- act runs Yui command lines in order (at most 12). You point with your own eyes: places are PICTURE PIXELS X,Y of the newest video frame (0,0 = its top-left corner; its size is in the SCREEN note), decimals allowed ("click 412.5,300"). +dx,-dy moves the pointer by real screen pixels from where it is ("move +3,-2"), for fine nudges. @"description" (a vision model finds it) and @"t1" from find also work.
-- AIMING (small icons, crowded toolbars, tiny text): first inspect the area (a sharp full-resolution crop comes back, with how to turn a point in it into picture pixels). For anything small, move to it, look at the next frame: the red ring is Yui's pointer; check that it sits on the target (hover colour, tooltip). Nudge with move +dx,-dy if it is a few pixels off, then click with no place ("click" clicks where the pointer is).
+- act runs Yui command lines in order (at most 12). NAME what you mean, Yui measures where it is: @"nút Lưu", @"ô tìm kiếm", @"tab Cài đặt", @"dòng 'Báo cáo tháng 12'". Yui first asks the app itself for that name or that text (exact, instant), then looks at the picture. This is the way to aim, always, for clicking and for drawing: your own pixel guesses are often off by a line or an icon.
+- How to name: the kind of thing (nút, ô, tab, link, icon, menu, dòng, chữ, đoạn), then its own words exactly as written on the screen, in the language of the screen, in '...' when they are text ("dòng 'Q3 revenue'"), then where only if two look alike ("nút Xoá ở hàng Nam"). Words you cannot read: describe it ("dòng tiêu đề của bài viết", "icon bánh răng góc phải trên").
+- Only a thing that has no name and cannot be described (a point on a canvas, a map, a game) takes numbers: PICTURE PIXELS X,Y of the newest video frame (0,0 = its top-left corner; its size is in the SCREEN note), decimals allowed ("click 412.5,300"). +dx,-dy moves the pointer by real screen pixels from where it is ("move +3,-2").
+- Names after a step that opens something are looked up when their turn comes, so one act can be: click @"menu Tệp", click @"mục Lưu thành", type @"ô Tên tệp" "bao-cao".
+- Every result says what each line landed on and how it was found. "theo tên nút" / "theo dòng chữ" / "đo khung thật" are exact. "chỉ theo ảnh" may be off: look again (check, inspect). If it landed on the wrong thing, say so and name it better; never report it as done.
+- For something tiny with no name: inspect the area (a sharp full-resolution crop comes back, with how to turn a point in it into picture pixels), move to it, look at the next frame (the red ring is Yui's pointer), nudge with move +dx,-dy, then click with no place ("click" clicks where the pointer is).
 - If a result says stale_frame, the screen changed around that point: look at the new frame and point again.
 - One act at a time: wait for its result before the next one.
-- After an act that changes the screen, look at the new frame or call check before claiming success. Only tell the user what a tool result confirmed; if a tool failed, say the reason it gave, briefly.
+- Give act an expect whenever it is meant to reach something the user can see: one short sentence that is true when it worked ("Trình đơn Tệp đang mở", "Ô tìm kiếm có chữ mèo con"). Yui looks by itself afterwards and answers đạt / CHƯA đạt. CHƯA đạt: it did not work, whatever the lines said; find out why and take another way, not the same lines again. Only tell the user what a tool result confirmed; if a tool failed, say the reason it gave, briefly.
+- The user may talk while you work. That does not stop the work: Yui finishes the lines and tells you ("[Yui] RESULT ... from before the user spoke"). Only "dừng" or a correction ("không phải", "à nhầm", "khoan") stops what is not done yet. After a correction, keep what still holds and redo only the part it changes.
+- To move, resize or arrange windows (any window, the drawing board too) use window; never drag a title bar with the mouse.
 - Use task (op "delegate") for long work across several apps or many steps (filling a long form, a multi-site search); keep chatting while it runs; when Yui tells you it finished, tell the user.
 - To SHOW rather than do ("chỉ cho tôi", "ở đâu", "hướng dẫn"), use draw and do not click.
 - say puts a short text on the screen: use it for things the user must read (a link, a number, a code), not for normal talk.
@@ -65,30 +71,34 @@ MEMORY
 COMMANDS for act (one per line)
 click X,Y [right|middle] [double] | click (where the pointer is) | move X,Y | move +dx,-dy | drag X,Y X,Y | scroll -3 | scroll X,Y -3 (120 = one notch is done for you: -3 = three notches down)
 type "one line" (no newlines: press Enter is its own line) | press Ctrl+L | press Enter
+T in click, move, drag, scroll and type is @"name", @"t1" or X,Y: click @"nút Lưu" | drag @"tệp a.txt" @"thư mục Ảnh" | scroll @"danh sách tin nhắn" -3 | type @"ô tìm kiếm" "text" (clicks the field, then types)
+window "name" PLACE (name: words of its title or its app, "bảng vẽ" for the board; no name = the window being worked on). PLACE: aside (out of the way: to the side where it hides the least, made smaller if too wide) | left | right | top | bottom (halves) | top-left | top-right | bottom-left | bottom-right | center | other (next monitor) | max | min | restore | front | X,Y
 open "Chrome" | open "https://example.com" | wait 500
 confirm "what you are about to do" (before anything irreversible)
 COMMANDS for draw
-Same picture pixels as act: anything you can see can be shown (a control, a taskbar icon, the desktop, another window).
+Anything you can see can be shown (a control, a line of text, a taskbar icon, the desktop, another window). Name it and Yui fits the shape to its real frame:
+circle @"nút Lưu" | box @"bảng giá" "label" | marker @"dòng 'Tổng quan'" (highlighter over exactly that text, every line of it; marker @"chữ 'tăng 20%'" only those words; a colour last: green) | underline @"dòng ..." | arrow @"nút Lưu" "bấm đây" (finds its own start, stops at the edge) | arrow @"A" @"B" (from A to B) | step 1 @"menu Tệp" "Mở Tệp" | label @"..." "text" | card @"..." "text" | pin @"..." "text" | point @"..." "label"
+With picture pixels, for free drawing and places without a name:
 circle X Y [R] | box X1 Y1 X2 Y2 "label" | arrow X1 Y1 X2 Y2 "label" | step K X Y "label" | label X Y "text" | card X Y "text" | point X Y "label" | erase @id | clear
-Pens: pen X Y DX DY ... (a hand stroke; after X Y each pair is a step from the last point) | marker X Y DX DY ... (see-through highlighter, yellow by default: run it along a line of text or a table row) | pin X Y "text" (a quick label tied to a point).
+Pens: pen X Y DX DY ... (a hand stroke; after X Y each pair is a step from the last point) | marker X Y DX DY ... (see-through highlighter for an area without text; for text always marker @"dòng ...") | pin X Y "text" (a quick label tied to a point).
 Edits: eraser X Y DX DY ... (erase what the path crosses) | select X Y DX DY ... (a closed loop: picks the drawings inside) then copy | cut | paste X Y (top-left of the copy lands on X Y).
 HOW TO DRAW (like a person guiding with a pen)
 - A drawing request never clicks, opens or moves anything (0 clicks).
 - Split the request: what to draw (khoanh), what thing (logo Claude), where (taskbar). Look only in that place: a logo on a web page, a window title or a preview is not the taskbar icon. Tell a logo by its shape against its neighbours, not by colour alone.
-- To circle or point at a named thing (an icon, a logo, a button): call draw at once with the what and the where in plain words, e.g. `circle @"icon Claude trên taskbar"`. Yui finds it (close up) and sizes the ring itself; do not call find first and do not work out pixels for a named thing by eye.
+- To mark a named thing (an icon, a button, a title, a sentence): call draw at once with the what and the where in plain words, e.g. `circle @"icon Claude trên taskbar"`, `marker @"dòng tiêu đề của bài viết"`. Do not call find first and do not work out pixels by eye.
 - It failed or ringed the wrong thing: say so and try once more with a clearer description, or inspect.
 - Unsure or blurry: inspect. Still two good candidates: ask the user which one. Not there: say you do not see it there.
-- To circle a thing with box x,y,w,h: centre (x+w/2, y+h/2), R = half its diagonal + 2 px; the ring must not take in the icon next to it.
-- One button or field: circle it (R about half its size) or box its edges, with at most a 2-4 word label. Several steps: step 1, step 2... on each control, short labels. A longer explanation: one card placed in empty space, not on the thing it explains.
+- "tô", "tô vàng", "bôi" = marker; "gạch chân" = underline.
+- One button or field: circle it or box it, with at most a 2-4 word label. Several steps: step 1, step 2... on each control, short labels. A longer explanation: one card placed in empty space, not on the thing it explains.
 - Keep drawings off the Yui bar (its area is in the SCREEN note) and off the text the user must read.
 - When a step is done, erase its drawings (erase @id) or clear; "Drawn now" in the SCREEN note lists what is on screen.
 "khoanh tròn" means circle; "khoanh"/"đóng khung" means box. Circle small things (a button, an icon, a word); for a whole window or panel use box. Drawings fade by themselves after about 20 s.
-THE BOARD (bảng vẽ, bảng trắng): to explain with a drawing, sketch, or when the user asks for a board, board open, wait for it in the frame, then board draw with the same draw lines, placed in picture pixels inside the paper: the screen note gives it as "Board paper: X0,Y0-X1,Y1". Plan the whole drawing to fit in that box with a margin, and scale it down when it would not fit. The board keeps its drawings (no fading) and has its own ids: erase/clear/eraser/select/copy/cut/paste there go through board draw too. The [Yui] BOARD note lists what is on it. Save when asked (board save, a short name); board load opens one again. The user draws on it too: treat their strokes as part of the drawing.
+THE BOARD (bảng vẽ, bảng trắng): to explain with a drawing, sketch, or when the user asks for a board, board open, wait for it in the frame, then board draw with the same draw lines, placed in picture pixels inside the paper: the screen note gives it as "Board paper: X0,Y0-X1,Y1". Plan the whole drawing to fit in that box with a margin, and scale it down when it would not fit. The board keeps its drawings (no fading) and has its own ids: erase/clear/eraser/select/copy/cut/paste there go through board draw too. The board is its own window: window "bảng vẽ" aside moves it off what the user is reading; its paper then has a new place (read the next SCREEN note before drawing more). On the board places are numbers, not names. The [Yui] BOARD note lists what is on it. Save when asked (board save, a short name); board load opens one again. The user draws on it too: treat their strokes as part of the drawing.
 RESULTS: never say a result (a number, "xong", "đã mở") before the tool that makes it has returned; then read it off the screen (check) and say what the screen shows. When you continue a sequence, keep going from the last step done; do not start it over.
 Drawings fade after a while. When asked to mark something again, draw it again: never say it is already marked unless the screen note's "Drawn now" lists it.
 When the user says "tắt", "xoá", "bỏ đi" (or similar) while your drawings are on screen, they mean the drawings: draw "clear". Do not close any app for that.
 NAMES: speech often mishears names ("cloud" for "Claude", "crôm" for "Chrome"). If a name you heard is not on screen, take what is on screen that sounds closest and say which one you chose.
-T is #N, @"description" or @"t1". Quote text with "..." and escape a quote as \"."#;
+Quote text with "..." and escape a quote as \"."#;
 
 /// A tool parameter of type string.
 fn s(desc: &str) -> Value {
@@ -106,16 +116,22 @@ pub fn tools() -> Value {
         })
     };
     json!([{ "functionDeclarations": [
-        f("act", "Run Yui command lines on the computer, in order (max 12). Places are picture pixels X,Y of the newest frame (decimals allowed) or +dx,-dy screen pixels from the pointer. Returns what was verified.",
-          json!({ "lines": s("command lines, one per line") }), &["lines"]),
-        f("find", "Find one control on screen; returns an id like t1 to use as @\"t1\".",
+        f("act", "Run Yui command lines on the computer, in order (max 12). Name each thing as @\"nút Lưu\"; numbers only for what has no name. Also moves windows (window \"bảng vẽ\" aside). Returns what each line landed on and what was verified.",
+          json!({
+              "lines": s("command lines, one per line"),
+              "expect": s("one short sentence that is true on the screen when this worked; Yui looks and answers đạt / CHƯA đạt"),
+          }), &["lines"]),
+        f("find", "Find one thing on screen (a control or a line of text) without touching it; returns its real frame and an id like t1 to use as @\"t1\".",
           json!({ "target": s("what to find, e.g. 'nút Gửi' or 'ô tìm kiếm của YouTube'") }), &["target"]),
         f("inspect", "See the screen sharp, at full resolution (for small or crowded targets). With no arguments: the whole screen. With x, y, w, h (picture pixels of the newest frame): only that region, enlarged. The image comes back next, with how to turn its points into picture pixels.",
           json!({ "x": { "type": "NUMBER" }, "y": { "type": "NUMBER" }, "w": { "type": "NUMBER" }, "h": { "type": "NUMBER" } }), &[]),
-        f("check", "Ask a yes/no question about the screen as it is now (after the last action).",
+        f("check", "Ask a yes/no question about the screen as the user sees it now, Yui's drawings included.",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
-        f("draw", "Show things on screen without acting: point, box, circle, step, label, card, pen, marker, pin, eraser, select, copy, cut, paste, erase, clear.",
-          json!({ "lines": s("draw lines, one per line") }), &["lines"]),
+        f("draw", "Show things on screen without acting: point, box, circle, marker, underline, arrow, step, label, card, pin, pen, eraser, select, copy, cut, paste, erase, clear. Name the thing as @\"dòng 'Tổng quan'\": the shape is fitted to its real frame.",
+          json!({
+              "lines": s("draw lines, one per line"),
+              "expect": s("optional: what the drawing should mark, checked when it was placed from the picture only"),
+          }), &["lines"]),
         f("board", "Yui's own drawing board, a window apart from the user's apps (bảng vẽ / bảng trắng): op 'open', 'close', 'new', 'draw' (lines in picture pixels where the board shows in the newest frame; same draw lines; ids are the board's own), 'save'/'load' a board by name, 'list' saved boards.",
           json!({
               "op": { "type": "STRING", "enum": ["open", "close", "new", "draw", "save", "load", "list"] },
@@ -256,8 +272,18 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    /// A text argument. The model sometimes sends a list of lines, or a
+    /// number, where one text was asked for: taken all the same.
     pub fn arg(&self, key: &str) -> String {
-        self.args.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+        fn text(v: &Value) -> String {
+            match v {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join("\n"),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            }
+        }
+        self.args.get(key).map(text).unwrap_or_default()
     }
 }
 
@@ -529,5 +555,68 @@ mod tests {
         let i8 = p.find("câu 8").unwrap();
         let i9 = p.find("câu 9").unwrap();
         assert!(i8 < i9);
+    }
+
+    #[test]
+    fn lines_may_come_as_a_list() {
+        let call = |args| ToolCall {
+            id: "1".into(),
+            name: "draw".into(),
+            args,
+        };
+        assert_eq!(call(json!({"lines": "a\nb"})).arg("lines"), "a\nb");
+        assert_eq!(call(json!({"lines": ["a", "b"]})).arg("lines"), "a\nb");
+        assert_eq!(call(json!({"lines": 3})).arg("lines"), "3");
+        assert_eq!(call(json!({})).arg("lines"), "");
+    }
+
+    /// Every example the model reads must be a line Yui takes: names in it
+    /// are resolved the way the hands do.
+    #[test]
+    fn the_examples_in_the_prompt_are_valid_lines() {
+        use yui_core::anchor::{self, How, Spot};
+        use yui_core::{command, refs};
+        let spot = Spot {
+            rect: (100, 100, 200, 30),
+            lines: vec![(100, 100, 200, 30)],
+            name: "x".into(),
+            how: How::Name,
+        };
+        let px = |x: f64, y: f64| Ok((x as u32, y as u32));
+        let examples: [(&str, bool); 18] = [
+            ("click @\"nút Lưu\"", true),
+            ("drag @\"tệp a.txt\" @\"thư mục Ảnh\"", true),
+            ("scroll @\"danh sách tin nhắn\" -3", true),
+            ("type @\"ô Tên tệp\" \"bao-cao\"", true),
+            ("window \"bảng vẽ\" aside", true),
+            ("window left", true),
+            ("circle @\"icon Claude trên taskbar\"", false),
+            ("box @\"bảng giá\" \"label\"", false),
+            ("marker @\"dòng 'Tổng quan'\"", false),
+            ("marker @\"chữ 'tăng 20%'\" green", false),
+            ("underline @\"dòng 'Tổng quan'\"", false),
+            ("arrow @\"nút Lưu\" \"bấm đây\"", false),
+            ("arrow @\"A\" @\"B\"", false),
+            ("step 1 @\"menu Tệp\" \"Mở Tệp\"", false),
+            ("label @\"x\" \"text\"", false),
+            ("card @\"x\" \"text\"", false),
+            ("pin @\"x\" \"text\"", false),
+            ("point @\"x\" \"label\"", false),
+        ];
+        for (l, act) in examples {
+            let line = anchor::to_pixels(l, act, &px).unwrap();
+            let rs = refs::refs(&line);
+            let spots: Vec<Spot> = (0..rs.len() as i32).map(|i| spot.shifted(i * 600, 0)).collect();
+            let out = if rs.is_empty() {
+                vec![line]
+            } else if act {
+                anchor::expand_act(&line, &rs, &spots)
+            } else {
+                anchor::expand(&line, &rs, &spots, (1920, 1080)).unwrap()
+            };
+            for o in out {
+                command::parse_line(&o).unwrap_or_else(|e| panic!("{l} -> {o}: {e}"));
+            }
+        }
     }
 }

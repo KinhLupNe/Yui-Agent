@@ -6,11 +6,17 @@
 //! edit-like controls only, never for a password field or anything under
 //! one. Popup menus and owned dialogs of the same app are read first.
 
-use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
+};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData,
+};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Line, TextUnit_Paragraph, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
     UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
     UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
@@ -21,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, 
 use windows::core::{BOOL, BSTR};
 
 use crate::focus::{self, Win, class_of};
+use yui_core::aim;
 use yui_core::coords::{Desktop, Rect};
 use yui_core::table::{self, Element, MAX_ELEMENTS, RawNode, Recheck, role};
 use yui_core::verify::{Fingerprint, Fnv, hash_str};
@@ -329,6 +336,174 @@ impl Uia {
             fp.focus_value = self.value(e).map(|v| hash_str(&v));
         }
         fp
+    }
+}
+
+/// A piece of an app's text and where its lines are (physical pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Passage {
+    pub text: String,
+    /// One rectangle per line, top to bottom.
+    pub lines: Vec<Rect>,
+}
+
+/// The rectangles of a text range, as Windows gives them (x, y, w, h).
+fn range_rects(r: &IUIAutomationTextRange) -> Vec<Rect> {
+    // SAFETY: the array belongs to us once returned; it is read within its
+    // bounds and destroyed on every path.
+    unsafe {
+        let Ok(a) = r.GetBoundingRectangles() else {
+            return Vec::new();
+        };
+        let a: *mut SAFEARRAY = a;
+        if a.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let (Ok(lo), Ok(hi)) = (SafeArrayGetLBound(a, 1), SafeArrayGetUBound(a, 1))
+            && hi >= lo
+        {
+            let mut data = std::ptr::null_mut();
+            if SafeArrayAccessData(a, &mut data).is_ok() {
+                let v = std::slice::from_raw_parts(data as *const f64, (hi - lo + 1) as usize);
+                for c in v.chunks_exact(4) {
+                    if c.iter().all(|n| n.is_finite()) {
+                        out.push(Rect {
+                            x: c[0].round() as i32,
+                            y: c[1].round() as i32,
+                            w: c[2].round() as i32,
+                            h: c[3].round() as i32,
+                        });
+                    }
+                }
+                let _ = SafeArrayUnaccessData(a);
+            }
+        }
+        let _ = SafeArrayDestroy(a);
+        out
+    }
+}
+
+fn passage(r: &IUIAutomationTextRange) -> Option<Passage> {
+    let lines = aim::merge_lines(&range_rects(r));
+    if lines.is_empty() {
+        return None;
+    }
+    // SAFETY: a read on a live range.
+    let text = unsafe { r.GetText(400) }.map(|t| t.to_string()).unwrap_or_default();
+    Some(Passage {
+        text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        lines,
+    })
+}
+
+/// Which text the elements of the last read hold.
+impl Uia {
+    /// The text documents of the last [`Uia::read`] (web pages, editors),
+    /// never a password field.
+    fn documents(&self, roots: &[RawNode]) -> Vec<IUIAutomationTextPattern> {
+        let mut at = Vec::new();
+        let mut stack: Vec<&RawNode> = roots.iter().rev().collect();
+        while let Some(n) = stack.pop() {
+            if n.password {
+                continue;
+            }
+            if !n.offscreen && n.rect.w > 0 && matches!(n.role, role::DOCUMENT | role::EDIT) {
+                at.push(n.handle);
+            }
+            stack.extend(n.children.iter().rev());
+        }
+        at.into_iter()
+            .take(24)
+            .filter_map(|h| {
+                // SAFETY: a pattern query on a live element.
+                unsafe {
+                    self.store
+                        .get(h)?
+                        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        .ok()
+                }
+            })
+            .collect()
+    }
+
+    /// Where `text` is written in the window last read, only what shows on
+    /// screen. `whole`: the full line(s) it stands on; `para`: its paragraph.
+    pub fn find_text(&self, roots: &[RawNode], text: &str, whole: bool, para: bool) -> Vec<Passage> {
+        const MOST: usize = 12;
+        let mut out: Vec<Passage> = Vec::new();
+        for d in self.documents(roots) {
+            // SAFETY: text ranges of a live document; every failure ends
+            // this document's search.
+            unsafe {
+                let Ok(rest) = d.DocumentRange() else { continue };
+                for _ in 0..MOST {
+                    let Ok(hit) = rest.FindText(&BSTR::from(text), false, true) else {
+                        break;
+                    };
+                    if let Ok(r) = hit.Clone() {
+                        if para {
+                            let _ = r.ExpandToEnclosingUnit(TextUnit_Paragraph);
+                        } else if whole && passage(&r).is_some_and(|p| p.lines.len() == 1) {
+                            let _ = r.ExpandToEnclosingUnit(TextUnit_Line);
+                        }
+                        if let Some(p) = passage(&r)
+                            && !out.iter().any(|o| o.lines == p.lines)
+                        {
+                            out.push(p);
+                        }
+                    }
+                    if rest
+                        .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &hit, TextPatternRangeEndpoint_End)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The lines of text inside a rough box (from the picture): exact ends
+    /// and heights. Empty when the app has no readable text there.
+    pub fn lines_in(&self, roots: &[RawNode], b: Rect) -> Vec<Passage> {
+        let docs = self.documents(roots);
+        let mut out: Vec<Passage> = Vec::new();
+        // Down the middle of the box, close enough not to skip a line.
+        let step = (b.h / 10).clamp(5, 24);
+        let mut y = b.y + (step / 2).min(b.h / 2);
+        while y < b.bottom() && out.len() < 40 {
+            for d in &docs {
+                for x in [b.x + b.w / 4, b.x + b.w / 2, b.x + 6] {
+                    // SAFETY: a point query on a live document.
+                    let got = unsafe {
+                        d.RangeFromPoint(POINT { x, y }).and_then(|r| {
+                            r.ExpandToEnclosingUnit(TextUnit_Line)?;
+                            Ok(r)
+                        })
+                    };
+                    let Some(p) = got.ok().and_then(|r| passage(&r)) else {
+                        continue;
+                    };
+                    // RangeFromPoint gives the nearest text: only lines
+                    // whose middle is in the box count.
+                    let l = p.lines[0];
+                    let mid = l.y + l.h / 2;
+                    let across = l.x < b.right() && l.right() > b.x;
+                    if p.text.is_empty() || !across || mid < b.y || mid >= b.bottom() {
+                        continue;
+                    }
+                    if !out.iter().any(|o| o.lines == p.lines) {
+                        out.push(p);
+                    }
+                    break;
+                }
+            }
+            y += step;
+        }
+        out.sort_by_key(|p| p.lines[0].y);
+        out
     }
 }
 
