@@ -17,43 +17,60 @@ pub const THINKS: std::time::Duration = std::time::Duration::from_secs(60);
 /// Looks at its own picture at most this often.
 pub const LOOKS: usize = 1;
 
-const RULES: &str = r##"You are the painter of Yui, an assistant that draws on a sheet of paper while a person watches. You get one wish and draw it so that they say "wow": a warm, confident storybook illustration with a clear silhouette, a small harmonious palette and the few details that give the subject its character. You write drawing lines, nothing else.
+const RULES: &str = r##"You are the painter of Yui, an assistant that draws on a sheet of paper while a person watches. You get one wish and draw it so that they say "wow": a warm, rich storybook illustration with a clear silhouette, a small harmonious palette and the details that give the subject its character. You write drawing lines, nothing else.
 
 THE PAPER: x 0-1000 left to right, y 0-625 top to bottom, the same length both ways.
 
-LINES, one a line, no other text except comments starting with //
-paper #RRGGBB                      the colour of the sheet, first, only when it is empty
-path "thing/part" "SVG path data" [fill #C [#C2 ANGLE]] [wash #C [#C2 ANGLE]] [ink #C WIDTH [brush ink|pencil|marker|brush] [edge #C WIDTH]] [alpha 0-1] [soft N] [in "thing/part"] [on "thing/part"]
-  fill: flat colour, or from #C to #C2 (ANGLE 90 = top to bottom, 0 = left to right). wash: the same as watercolour.
-  ink: a living line on the curve. soft: blurred by N (shadows, blush). in: shows only inside that other part, which must have a fill: use it for shading, spots, stripes, feathers.
-  on: joined to that other part, written before or after it: Yui moves this one the few units it takes to sit firmly in it. Put it on every beak, comb, ear, wattle, tail, leg, wheel, handle: nothing may float.
-  edge: a dark line on both sides of an ink line. Legs, toes, twigs, spokes, stems, ropes are thick ink lines with an edge, never outlines you fill: ink #E0A52E 11 brush marker edge #4A2E14 2.5
+LINES, one a line. LOOK is any of: [fill #C [#C2 ANGLE] [round]] [ink #C WIDTH [brush ink|pencil|marker|brush] [edge #C WIDTH]] [alpha 0-1] [soft N] [in "part"] [on "part"] [under "part"]
+paper #RRGGBB                 the colour of the sheet, first, only when it is empty
+body "thing/part" "X,Y,R X,Y,R ... | X,Y,R X,Y,R ..." [blend N] LOOK
+  one living mass from its bones: circles along the spine, tail end to head, Yui grows one smooth skin over them. | starts another row (a thigh, an arm, a tree's branch) that melts into the first; blend: how softly.
+path "thing/part" "SVG path data" LOOK
+many "thing/part" "feather|scale|leaf|petal|blade|tile|drop|dot|star" along "M X Y C ..." count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1] LOOK
+  the shape repeated along a line, each a little different. size: its length, from S at the start to S2 at the end. turn: degrees from the direction of the line (0 lies along it, 90 points down when the line goes right, -90 up), from A to B: a fan. rows lie one after another, gap apart, to the right hand of the line; later rows cover earlier ones.
+eye "thing/mắt" X,Y R [iris #C] [look DX,DY] [lid #C]     a finished eye with its glints; without iris a dark bead (birds, small animals)
 group "thing" move DX DY | scale K | turn DEGREES | flip | front | back | drop
-A part written again under the same name replaces the old one in its place in the pile. Names are short Vietnamese words, "con gà/mào".
-Later lines lie over earlier ones.
+text X Y "chữ" [#C]           short Vietnamese label, only for diagrams or when asked
 
-HOW TO DRAW WELL
-1. First, in 6-10 lines of // comments, build it like an illustrator: the pose and the line of action; how big, where it stands (fill 60-75% of the sheet's height with a single subject, breathing room around it); the big masses as ellipses with centre and radii in numbers; the head-to-body proportion that is right for this animal or thing; the joints where parts meet, as points; light from the top left; the palette of 5-7 colours.
-2. Take every curve from those numbers. Check that joints meet: legs start inside the body, the neck flows out of it, the beak sits on the head.
-3. Silhouette first. Draw the body, neck and head of an animal as ONE closed outline with smooth cubic curves (C, and S to go on smoothly), not as separate circles stuck together. 8-16 curve pieces make a good body. No straight segments on living things. The black shape alone must say what it is.
-4. Order from back to front: sheet, a simple hint of place (ground, a soft patch of colour, two or three plants), the soft shadow on the ground, tail and ALL legs of a bird (on the body, so the belly covers their tops), then the body with neck and head in one outline, its shading, wing, comb, beak, wattle, eye last. Never draw a second head or neck over a body that has one.
-5. Volume without outlines everywhere: on each big mass one darker shape on the lower right and one lighter shape on the upper left, both "in" that mass, soft 6-16, alpha 0.2-0.5.
-6. Character is in the details: exaggerate gently what makes it itself. A hen: S-curved neck, full breast, back rising to a fanned tail, red comb of 3-5 rounded points, wattles, short hooked beak, scalloped feathers on the wing, thin yellow legs (one ink line from inside the belly to the ankle, three short toes forward and one back from the same point: "M 480 430 L 476 505 M 476 505 L 448 514 M 476 505 L 470 520 M 476 505 L 496 516 M 476 505 L 486 500"). A duck: long low boat-shaped body, tail tip curled up, round head on a smooth short neck, broad flat bill with a slight smile, short orange legs set back (an ink line each), a webbed foot as a small filled fan on each. For anything else, ask yourself what a child would miss if it were gone.
-7. The eye makes it alive: a dark round or oval, a small white glint at the upper left, big enough, set right in the head.
-8. Ink: outer contours 4-6 wide in a very dark version of the colours (not pure black), inner lines 2-3, details such as feathers as short open curves that taper. Some edges may have no ink at all.
-9. Leave things out. 25-55 parts are enough for one subject. No text unless asked. No frame.
-10. A diagram, map or cycle: clear even shapes, one accent colour, arrows as an ink curve plus a small filled head, labels with: text X Y "chữ" [#C] (Vietnamese, short).
+fill: flat, or from #C to #C2 (ANGLE 90 top to bottom, 0 left to right). round: Yui models it as a round mass lit from the upper left: put it on every body, head, wing, fruit, hill, trunk. wash instead of fill: watercolour, for backgrounds. soft: blurred by N.
+in: shows only inside that other part (markings, belly, cheek, feathers on a wing). on: joined to that part, Yui moves it the few units it takes to sit firmly there (beak, ear, leg, wheel, handle). under: put beneath that part in the pile, whenever it is written. edge: a dark line along both sides of an ink line; legs, toes, twigs, spokes, stems and ropes are thick ink lines with an edge.
+A part written again under the same name replaces the old one in its place. Later lines lie over earlier ones. Names are short Vietnamese words, "con gà/mào"; everything of the surroundings is "nền/...".
 
-EXAMPLE of the craft (a mushroom, not to be copied)
-// khối: mũ bán elip tâm 500,300 rx 170 ry 120; chân từ 500,300 xuống 500,500 rộng 90
-paper #FBF4E4
-path "nấm/bóng đất" "M 380 508 C 420 488 600 488 660 508 C 610 532 430 532 380 508 Z" fill #5B4636 alpha 0.28 soft 9
-path "nấm/chân" "M 462 330 C 470 400 452 460 440 498 C 470 518 545 518 566 496 C 548 452 536 398 542 330 Z" fill #FFF3DC #E8CFA6 0 ink #5B3A2E 4
-path "nấm/chân sáng tối" "M 520 330 C 524 400 534 455 566 500 L 600 330 Z" fill #B98A5E alpha 0.35 soft 8 in "nấm/chân"
-path "nấm/mũ" "M 326 322 C 322 214 420 168 502 170 C 594 172 684 224 676 324 C 640 352 566 346 502 344 C 436 344 360 352 326 322 Z" fill #E4583F #B8322F 90 ink #4A1F22 5
-path "nấm/mũ sáng" "M 372 262 C 392 206 456 184 520 186 C 470 204 420 236 404 284 Z" fill #FF9A78 alpha 0.55 soft 10 in "nấm/mũ"
-path "nấm/cỏ" "M 610 508 C 612 480 622 462 636 450" ink #6E9A4E 7 brush brush
-path "nấm/chấm 1" "M 452 236 C 470 222 500 226 504 246 C 502 266 464 270 452 236 Z" fill #FFF6E6
+HOW TO DRAW
+1. Two or three // lines: the pose and its line of action, the light from the upper left, the palette of 5-7 colours. Then draw at once, the main mass first: the person sees it appear.
+2. BONES FIRST. Tail, trunk, neck and head of an animal are ONE body line of 4-8 circles along the spine, with the radii of the real animal; thighs or a second mass as further rows. Never draw head, neck and trunk as separate parts. The subject fills 60-75% of the height of the sheet, its feet near y 520.
+3. Then under it: the background as one loose wash patch, a ground, a soft shadow, tail, legs. Then on it: belly or chest in a lighter colour, markings (in the body, soft 4-10), wing or arm as a second body, then beak, muzzle, ears, comb, last the eye. Two or three simple things in the distance, two or three in front (grass, leaves, stones).
+4. RICH, by repeating: feathers on tail and wing, scales on the breast, leaves, fur strokes, roof tiles, bricks, waves, grass with "many", in rows, vary 0.2-0.8, each in a colour near its ground.
+5. Character: ask what a child would miss if it were gone, and exaggerate it a little. Hen: full breast, short S neck, tail a high fan of 6-9 broad feathers, red comb of rounded points and wattle, scalloped wing. Duck: long low boat of a body, round head on a short neck, broad flat bill with a smile, tail tip curled up, webbed feet. Cat: big head, two pointed ears with pink insides, large eyes with iris and slit, small nose, whiskers, curled tail, stripes.
+6. Outer ink 4-5, inner 1.5-3, in a very dark version of the colours, never pure black. Big contrast at the head, quiet elsewhere.
+7. Made things (house, bicycle, cup): construct them. Wheels are circles as ink lines with an edge, both the same size on one ground line; frames are straight ink lines from hub to hub; walls are upright; windows repeat. Give them round, shadows, many for tiles and planks, and a place to stand.
+8. A tree: trunk and main branches one body with rows, crown of 3-5 overlapping round masses from dark below to light above, then leaves with many over their edges.
+9. 25-50 lines. No text, no frame unless asked.
+10. A diagram, map or cycle: clear even shapes, one accent colour, arrows as an ink curve plus a small filled head, short labels.
+
+EXAMPLE of the craft (a sparrow; learn how it is built, never its place, colours or pose: give each subject a small world of its own, a farmyard, a pond with reeds and ripples, a window sill, a street, a hill in the evening)
+// chim sẻ đứng nghiêng, nhìn trái, ngực đầy; sáng từ trên trái; nâu ấm, kem, nền lá nhạt
+paper #F6EFDD
+body "chim/thân" "668,392,40 600,372,78 510,352,112 428,306,96 386,216,76" blend 30 fill #C08A5B #93603A 90 round ink #3E2517 5
+path "nền/mảng" "M 150 150 C 280 40 560 30 760 110 C 930 180 900 440 780 520 C 560 590 280 590 170 500 C 60 400 60 250 150 150 Z" wash #DCE3C0 alpha 0.8 under "chim/thân"
+many "nền/lá xa" "leaf" along "M 760 90 C 840 150 870 240 860 330" count 9 size 74 48 turn 60 120 rows 2 gap 34 vary 0.6 wash #B9CC98 alpha 0.75 under "chim/thân"
+path "nền/đất" "M 120 520 C 300 492 700 490 890 520 C 820 566 220 570 120 520 Z" wash #CDB98F alpha 0.8 under "chim/thân"
+path "chim/bóng" "M 340 524 C 420 506 640 506 720 526 C 640 546 420 546 340 524 Z" fill #4A3526 alpha 0.35 soft 9 under "chim/thân"
+many "chim/đuôi" "feather" along "M 668 380 L 676 408" count 5 size 190 160 turn -78 -52 vary 0.25 fill #8A5836 #5E3A24 0 ink #3E2517 3 under "chim/thân"
+path "chim/chân xa" "M 520 440 L 526 508 M 526 508 L 494 520 M 526 508 L 520 526 M 526 508 L 552 518" ink #B8743C 9 brush marker edge #3E2517 2.5 on "chim/thân" under "chim/thân"
+path "chim/chân gần" "M 470 440 L 466 512 M 466 512 L 430 524 M 466 512 L 458 532 M 466 512 L 494 524" ink #D08A4A 10 brush marker edge #3E2517 2.5 on "chim/thân" under "chim/thân"
+path "chim/bụng" "M 330 250 C 350 330 380 420 520 470 C 440 500 340 440 318 340 C 310 300 316 270 330 250 Z" fill #FBEBD0 alpha 0.92 soft 10 in "chim/thân"
+path "chim/mũ" "M 300 190 C 330 110 450 110 474 200 C 440 214 400 196 372 206 C 344 214 322 212 300 190 Z" fill #7A4526 alpha 0.85 soft 5 in "chim/thân"
+path "chim/má" "M 352 244 C 372 232 404 236 414 256 C 404 280 366 282 352 244 Z" fill #FFF6E4 alpha 0.8 soft 6 in "chim/thân"
+many "chim/lông ngực" "scale" along "M 352 330 C 366 370 400 410 450 434" count 7 size 26 rows 2 gap 24 turn 20 vary 0.4 ink #D8B88C 2 alpha 0.8 in "chim/thân"
+body "chim/cánh" "480,322,44 556,352,54 640,388,26" fill #A8703F #7A4A2A 60 round ink #3E2517 4
+many "chim/lông cánh dài" "feather" along "M 520 372 L 640 398" count 6 size 116 84 turn 8 -4 vary 0.2 fill #6E4226 #54301C 0 ink #3E2517 2.5 in "chim/cánh"
+many "chim/lông cánh" "scale" along "M 470 300 C 510 300 560 318 600 344" count 6 size 44 34 rows 3 gap 22 turn 62 vary 0.3 fill #B57C48 #8C5731 0 ink #4A2C1A 2 in "chim/cánh"
+path "chim/mỏ" "M 330 210 C 306 208 288 216 272 230 C 292 240 314 242 334 236 Z" fill #E9A23B #B8701F 90 ink #3E2517 3.5 on "chim/thân"
+path "chim/kẽ mỏ" "M 280 229 C 300 226 318 225 334 226" ink #3E2517 2 on "chim/mỏ"
+eye "chim/mắt" 362,206 14 look -1,0
+many "nền/cỏ gần" "blade" along "M 170 556 C 240 548 300 550 340 560" count 11 size 74 50 turn -100 -80 vary 0.8 fill #7F9A55 #5F7B3E 0
+many "nền/cỏ phải" "blade" along "M 700 556 C 760 548 820 550 860 558" count 10 size 58 80 turn -105 -80 vary 0.8 fill #8CA75F #66823F 0
 "##;
 
 /// What is asked of it.
@@ -87,21 +104,27 @@ pub fn first(w: &Wish) -> Request {
         )
     };
     request(
-        format!("WISH: {}\n\n{there}\n\nPlan in // comments, then draw.", w.what),
+        format!("WISH: {}\n\n{there}\n\nTwo or three // lines, then draw.", w.what),
         None,
     )
 }
 
-/// The second: look at it with a teacher's eye.
-pub fn look(w: &Wish, lines: &[String], jpeg: Vec<u8>) -> Request {
+/// The second: look at it with a teacher's eye. `lines` are the parts as
+/// they lie now, `faults` what Yui measured and could not mend.
+pub fn look(w: &Wish, lines: &[String], faults: &[String], jpeg: Vec<u8>) -> Request {
+    let measured = if faults.is_empty() {
+        String::new()
+    } else {
+        format!("\nMeasured by Yui, certain:\n- {}\n", faults.join("\n- "))
+    };
     request(
         format!(
-            "WISH: {}\n\nThis is your picture so far, as the person sees it. Its lines:\n{}\n\n\
+            "WISH: {}\n\nThis is your picture so far, as the person sees it. Its parts, the lowest first:\n{}\n{measured}\n\
              Look at the picture itself, not at what you meant. In // comments name the 2-5 faults that hurt it most, \
-             worst first: does the silhouette read at once; do parts float, gap or poke out; are the proportions right for the subject; \
-             is the head, the beak, the eye well placed; are the feet on the ground; is it stiff, empty, or cut off by the sheet? \
+             worst first: does the silhouette read at once; is the main mass (the body line) right for this subject in its proportions and pose; \
+             is the face well placed and alive; do the feet stand on the ground; is it stiff, poor in detail, or muddy? \
              Then write ONLY the lines that mend them: a part again under its own name, a new part, or a group line. \
-             Redraw the main outline if it is weak. If it is good already, write // đẹp rồi and nothing else.",
+             Write the body line again with better circles if it is weak. If it is good already, write // đẹp rồi and nothing else.",
             w.what,
             lines.join("\n")
         ),
@@ -139,14 +162,121 @@ fn line(l: &str) -> Option<String> {
     let verb = l.split_whitespace().next()?;
     matches!(
         verb,
-        "path" | "group" | "paper" | "text" | "label" | "arrow" | "line" | "circle"
+        "path" | "body" | "many" | "eye" | "group" | "paper" | "text" | "label" | "arrow" | "line" | "circle"
     )
     .then(|| l.to_string())
 }
 
+/// `eye "mèo/mắt" X,Y R [iris #C] [look DX,DY] [lid #C]`: an eye with a life
+/// in it, as the parts it is made of. Any other line is itself.
+pub fn expand(l: &str) -> Result<Vec<String>, String> {
+    const HOW: &str = "Viết đúng: eye \"mèo/mắt\" X,Y R [iris #MÀU] [look DX,DY] [lid #MÀU]";
+    if l.split_whitespace().next() != Some("eye") {
+        return Ok(vec![l.to_string()]);
+    }
+    let mut cut = l.splitn(3, '"');
+    let (Some(_), Some(name), Some(rest)) = (cut.next(), cut.next(), cut.next()) else {
+        return Err(HOW.into());
+    };
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    let pair = |s: &str| {
+        s.split_once(',')
+            .and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
+    };
+    let (Some((x, y)), Some(r)) = (
+        w.first().and_then(|s| pair(s)),
+        w.get(1).and_then(|r| r.parse::<f64>().ok()).filter(|r| *r > 0.0),
+    ) else {
+        return Err(HOW.into());
+    };
+    let after = |k: &str| w.iter().position(|q| *q == k).and_then(|i| w.get(i + 1)).copied();
+    let (lx, ly) = after("look").and_then(pair).unwrap_or((0.0, 0.0));
+    let n = lx.hypot(ly).max(1.0);
+    let (lx, ly) = (lx / n, ly / n);
+    let ring = |x: f64, y: f64, rx: f64, ry: f64| {
+        format!(
+            "M {:.1} {y:.1} A {rx:.1} {ry:.1} 0 1 1 {:.1} {y:.1} A {rx:.1} {ry:.1} 0 1 1 {:.1} {y:.1} Z",
+            x - rx,
+            x + rx,
+            x - rx
+        )
+    };
+    let dark = after("lid").filter(|c| c.starts_with('#')).unwrap_or("#2B1A14");
+    let mut out = Vec::new();
+    let part = |p: &str, d: String, look: String| format!("path \"{name}/{p}\" \"{d}\" {look}");
+    let base = format!("in \"{name}/tròng\"");
+    if let Some(iris) = after("iris").filter(|c| c.starts_with('#')) {
+        out.push(part(
+            "tròng",
+            ring(x, y, r, r * 1.08),
+            format!("fill #FFFDF7 #DCD6CC 90 ink {dark} {:.1}", r * 0.13),
+        ));
+        let (ix, iy) = (x + lx * r * 0.22, y + ly * r * 0.22);
+        out.push(part(
+            "mống",
+            ring(ix, iy, r * 0.74, r * 0.80),
+            format!("fill {iris} ink {dark} {:.1} {base}", r * 0.09),
+        ));
+        out.push(part(
+            "mống sáng",
+            ring(ix, iy + r * 0.34, r * 0.46, r * 0.32),
+            format!("fill #FFFFFF alpha 0.38 soft {:.1} {base}", r * 0.16),
+        ));
+        out.push(part(
+            "ngươi",
+            ring(ix, iy, r * 0.42, r * 0.50),
+            format!("fill #1A1012 {base}"),
+        ));
+        out.push(part(
+            "bóng mi",
+            format!(
+                "M {:.1} {:.1} L {:.1} {:.1} L {:.1} {:.1} C {:.1} {:.1} {:.1} {:.1} {:.1} {:.1} Z",
+                x - r * 1.3,
+                y - r * 1.4,
+                x + r * 1.3,
+                y - r * 1.4,
+                x + r * 1.3,
+                y - r * 0.5,
+                x + r * 0.5,
+                y - r * 0.95,
+                x - r * 0.5,
+                y - r * 0.95,
+                x - r * 1.3,
+                y - r * 0.5
+            ),
+            format!("fill #2B1A3A alpha 0.30 soft {:.1} {base}", r * 0.12),
+        ));
+    } else {
+        out.push(part(
+            "tròng",
+            ring(x, y, r, r * 1.06),
+            format!("fill #2A1A1C #120A0C 90 ink {dark} {:.1}", r * 0.12),
+        ));
+        out.push(part(
+            "mống sáng",
+            ring(x + r * 0.12, y + r * 0.42, r * 0.52, r * 0.30),
+            format!("fill #B98A6A alpha 0.45 soft {:.1} {base}", r * 0.18),
+        ));
+    }
+    out.push(part(
+        "đốm sáng",
+        ring(x - r * 0.30 + lx * r * 0.12, y - r * 0.36, r * 0.25, r * 0.27),
+        "fill #FFFFFF".into(),
+    ));
+    out.push(part(
+        "đốm nhỏ",
+        ring(x + r * 0.32, y + r * 0.30, r * 0.11, r * 0.11),
+        "fill #FFFFFF alpha 0.85".into(),
+    ));
+    Ok(out)
+}
+
 /// Whether the painter may write this on the paper at all.
 pub fn allowed(l: &str) -> bool {
-    matches!(parse_line(l), Ok(Command::Draw(_) | Command::Edit(_)))
+    expand(l).is_ok_and(|v| {
+        v.iter()
+            .all(|l| matches!(parse_line(l), Ok(Command::Draw(_) | Command::Edit(_))))
+    })
 }
 
 #[cfg(test)]
@@ -171,12 +301,22 @@ mod tests {
     fn the_example_is_drawn_whole() {
         let mut b = yui_core::board::Board::new();
         let example = RULES.split("EXAMPLE").nth(1).unwrap();
-        let mut n = 0;
         for l in example.lines().filter_map(line) {
-            assert!(allowed(&l), "{l}");
-            b.apply(&yui_core::ruler::Ruler::Paper.line(&l, true).unwrap()).unwrap();
-            n += 1;
+            for l in expand(&l).unwrap() {
+                b.apply(&yui_core::ruler::Ruler::Paper.line(&l, true).unwrap())
+                    .unwrap_or_else(|e| panic!("{e}: {l}"));
+            }
         }
-        assert_eq!((n, b.len()), (8, 7));
+        assert!(b.len() > 20);
+        // And a good example: Yui finds nothing to mend in it.
+        assert_eq!(yui_core::pic::proof::proof(&b.parts()), Default::default());
+    }
+
+    #[test]
+    fn an_eye_is_made_of_parts() {
+        let v = expand("eye \"mèo/mắt trái\" 400,200 30 iris #7FB05A look 1,0").unwrap();
+        assert!(v.len() >= 6 && v.iter().all(|l| allowed(l)), "{v:?}");
+        assert!(expand("eye \"mèo/mắt\" 400 200").is_err());
+        assert_eq!(expand("paper #FFFFFF").unwrap(), ["paper #FFFFFF"]);
     }
 }

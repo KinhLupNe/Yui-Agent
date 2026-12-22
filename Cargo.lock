@@ -1015,6 +1015,7 @@ dependencies = [
 name = "yui-cli"
 version = "0.1.0"
 dependencies = [
+ "kurbo",
  "png",
  "serde_json",
  "yui-brain",

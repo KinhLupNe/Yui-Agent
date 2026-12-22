@@ -13,12 +13,12 @@
 //! ve sau "con gà" docs/ve/mau/ga.txt [model]      the painter, with its second look
 //! ```
 
-use std::path::Path;
-
 use yui_brain::gemini::{Gemini, Request};
 use yui_brain::painter::{self, Pen, Wish};
 use yui_core::art::Canvas;
-use yui_core::board::{Board, BoardSurface, Fit};
+use yui_core::board::{self, Board, BoardSurface, Fit};
+use yui_core::pic::Path;
+use yui_core::pic::proof::proof;
 use yui_core::ruler::Ruler;
 use yui_core::tidy;
 
@@ -115,8 +115,26 @@ fn brushes() -> Result<Board, String> {
 }
 
 /// A line of a model on the paper's own ruler, put on the board.
-fn lay(b: &mut Board, l: &str) -> Result<String, String> {
-    b.apply(&Ruler::Paper.line(&tidy::tidy(l)?, true)?)
+fn lay(b: &mut Board, l: &str) -> Result<(), String> {
+    for l in painter::expand(l)? {
+        b.apply(&Ruler::Paper.line(&tidy::tidy(&l)?, true)?)?;
+    }
+    Ok(())
+}
+
+/// What a ruler sees: mended where Yui can, told where it cannot.
+fn mend(b: &mut Board) -> Vec<String> {
+    for _ in 0..3 {
+        let p = proof(&b.parts());
+        if p.mend.is_empty() {
+            return p.faults;
+        }
+        for l in &p.mend {
+            println!("  Yui tự sửa: {}", l.chars().take(70).collect::<String>());
+            let _ = b.apply(l);
+        }
+    }
+    proof(&b.parts()).faults
 }
 
 /// A kept answer (paper numbers, comments left out) drawn again. A line
@@ -130,6 +148,7 @@ fn load(path: &str, looks: usize) -> Result<Board, String> {
         .filter(|l| !l.is_empty() && !l.starts_with("//"))
     {
         if l.starts_with("===") {
+            mend(&mut b);
             n += 1;
             if n > looks {
                 break;
@@ -138,6 +157,9 @@ fn load(path: &str, looks: usize) -> Result<Board, String> {
             bad += 1;
             println!("  {e}: {}", l.chars().take(90).collect::<String>());
         }
+    }
+    for f in mend(&mut b) {
+        println!("  còn: {f}");
     }
     println!("{path}: {} hình, {bad} dòng hỏng", b.len());
     Ok(b)
@@ -182,13 +204,27 @@ fn after(what: &str, out: &str, model: Option<&str>) -> Result<(), String> {
     let names: Vec<String> = model.map_or(painter::PAINT_MODELS.iter().map(|m| m.to_string()).collect(), |m| {
         vec![m.into()]
     });
-    let mut models = g.slots(&names);
+    // Overloaded is the model, not the key: two keys of each are enough, and
+    // not always the same two.
+    let day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as usize / 60);
+    let mut models: Vec<String> = names
+        .iter()
+        .flat_map(|n| {
+            let s = g.slots(std::slice::from_ref(n));
+            (0..s.len().min(2))
+                .map(|i| s[(day + i) % s.len()].clone())
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let wish = Wish {
         what: what.to_string(),
         there: Vec::new(),
     };
     let mut b = Board::new();
     let mut kept = String::new();
+    let mut faults: Vec<String> = Vec::new();
     for round in 0..=painter::LOOKS {
         let r = if round == 0 {
             painter::first(&wish)
@@ -203,12 +239,12 @@ fn after(what: &str, out: &str, model: Option<&str>) -> Result<(), String> {
                 },
                 88,
             )?;
-            let lines: Vec<String> = kept
-                .lines()
-                .filter(|l| !l.starts_with("//") && !l.is_empty())
-                .map(String::from)
-                .collect();
-            painter::look(&wish, &lines, jpeg)
+            let small = |p: &Path| {
+                p.mapped(kurbo::Affine::scale(1000.0 / board::W), 1000.0 / board::W)
+                    .to_string()
+            };
+            let lines: Vec<String> = b.parts().into_iter().map(small).collect();
+            painter::look(&wish, &lines, &faults, jpeg)
         };
         let t0 = std::time::Instant::now();
         let mut pen = Pen::default();
@@ -246,6 +282,10 @@ fn after(what: &str, out: &str, model: Option<&str>) -> Result<(), String> {
             first.unwrap_or(0.0),
             t0.elapsed().as_secs_f64()
         );
+        faults = mend(&mut b);
+        for f in &faults {
+            println!("  còn: {f}");
+        }
         // The one that began goes on.
         models.retain(|x| x.split('#').next() == m.split('#').next());
         if round > 0 {
@@ -274,7 +314,7 @@ fn main() -> Result<(), String> {
                     _ => load(f, 9),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            if let Some(d) = Path::new(out).parent() {
+            if let Some(d) = std::path::Path::new(out).parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
             sheet(&boards, boards.len().min(2), out)

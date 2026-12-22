@@ -101,6 +101,11 @@ impl Board {
         self.scene.describe()
     }
 
+    /// The parts of the pictures on it, in board units, the lowest first.
+    pub fn parts(&self) -> Vec<&crate::pic::Path> {
+        self.scene.parts()
+    }
+
     pub fn paper(&self) -> Rgba {
         self.paper.as_deref().and_then(draw::parse_color).unwrap_or(PAPER)
     }

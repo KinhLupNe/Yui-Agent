@@ -329,7 +329,9 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "path" => return crate::pic::parse(line).map(|p| Command::Draw(draw::Shape::Path(Box::new(p)))),
+        "path" | "body" | "many" => {
+            return crate::pic::parse(line).map(|p| Command::Draw(draw::Shape::Path(Box::new(p))));
+        }
         "group" => return crate::pic::parse_group(line).map(|g| Command::Edit(draw::Edit::Group(g))),
         "paper" => {
             let c = line.split_whitespace().nth(1).unwrap_or("");

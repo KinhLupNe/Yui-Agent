@@ -1199,16 +1199,38 @@ impl Scene {
         }
         let id = self.next_id.max(1);
         self.next_id = id + 1;
-        self.shapes.push(Placed {
-            id,
-            shape,
-            born_ms: now_ms,
-            dying_ms: None,
-            ttl_ms: self.draw_ttl_ms,
-        });
+        // Under a part it names, else on top.
+        let place = match &shape {
+            Shape::Path(p) => p.under.as_ref().and_then(|name| {
+                self.shapes.iter().position(|o| {
+                    o.dying_ms.is_none() && matches!(&o.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(name))
+                })
+            }),
+            _ => None,
+        };
+        self.shapes.insert(
+            place.unwrap_or(self.shapes.len()),
+            Placed {
+                id,
+                shape,
+                born_ms: now_ms,
+                dying_ms: None,
+                ttl_ms: self.draw_ttl_ms,
+            },
+        );
         // A leg may be written before the body that will cover its top.
         self.rejoin(id);
         Ok(id)
+    }
+
+    /// The parts of pictures, the lowest first.
+    pub fn parts(&self) -> Vec<&pic::Path> {
+        self.live()
+            .filter_map(|o| match &o.shape {
+                Shape::Path(p) => Some(&**p),
+                _ => None,
+            })
+            .collect()
     }
 
     fn part(&self, name: &str) -> Option<&pic::Path> {

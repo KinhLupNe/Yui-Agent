@@ -122,7 +122,7 @@ impl Ruler {
         match line.split_whitespace().next().unwrap_or("") {
             "paper" => return Ok(line.to_string()),
             // A picture's numbers are inside its curves.
-            "path" | "group" if draw => {
+            "path" | "body" | "many" | "group" if draw => {
                 let (kx, ky) = match self {
                     Ruler::Screen { iw, ih, .. } => (iw / UNIT, ih / UNIT),
                     Ruler::Paper => (board::W / UNIT, board::W / UNIT),

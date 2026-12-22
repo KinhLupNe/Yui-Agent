@@ -1,0 +1,22 @@
+// chim sẻ đứng nghiêng, nhìn trái, ngực đầy; sáng từ trên trái; nâu ấm, kem, nền lá nhạt
+paper #F6EFDD
+body "chim/thân" "668,392,40 600,372,78 510,352,112 428,306,96 386,216,76" blend 30 fill #C08A5B #93603A 90 round ink #3E2517 5
+path "nền/mảng" "M 150 150 C 280 40 560 30 760 110 C 930 180 900 440 780 520 C 560 590 280 590 170 500 C 60 400 60 250 150 150 Z" wash #DCE3C0 alpha 0.8 under "chim/thân"
+many "nền/lá xa" "leaf" along "M 760 90 C 840 150 870 240 860 330" count 9 size 74 48 turn 60 120 rows 2 gap 34 vary 0.6 wash #B9CC98 alpha 0.75 under "chim/thân"
+path "nền/đất" "M 120 520 C 300 492 700 490 890 520 C 820 566 220 570 120 520 Z" wash #CDB98F alpha 0.8 under "chim/thân"
+path "chim/bóng" "M 340 524 C 420 506 640 506 720 526 C 640 546 420 546 340 524 Z" fill #4A3526 alpha 0.35 soft 9 under "chim/thân"
+many "chim/đuôi" "feather" along "M 668 380 L 676 408" count 5 size 190 160 turn -78 -52 vary 0.25 fill #8A5836 #5E3A24 0 ink #3E2517 3 under "chim/thân"
+path "chim/chân xa" "M 520 440 L 526 508 M 526 508 L 494 520 M 526 508 L 520 526 M 526 508 L 552 518" ink #B8743C 9 brush marker edge #3E2517 2.5 on "chim/thân" under "chim/thân"
+path "chim/chân gần" "M 470 440 L 466 512 M 466 512 L 430 524 M 466 512 L 458 532 M 466 512 L 494 524" ink #D08A4A 10 brush marker edge #3E2517 2.5 on "chim/thân" under "chim/thân"
+path "chim/bụng" "M 330 250 C 350 330 380 420 520 470 C 440 500 340 440 318 340 C 310 300 316 270 330 250 Z" fill #FBEBD0 alpha 0.92 soft 10 in "chim/thân"
+path "chim/mũ" "M 300 190 C 330 110 450 110 474 200 C 440 214 400 196 372 206 C 344 214 322 212 300 190 Z" fill #7A4526 alpha 0.85 soft 5 in "chim/thân"
+path "chim/má" "M 352 244 C 372 232 404 236 414 256 C 404 280 366 282 352 244 Z" fill #FFF6E4 alpha 0.8 soft 6 in "chim/thân"
+many "chim/lông ngực" "scale" along "M 352 330 C 366 370 400 410 450 434" count 7 size 26 rows 2 gap 24 turn 20 vary 0.4 ink #D8B88C 2 alpha 0.8 in "chim/thân"
+body "chim/cánh" "480,322,44 556,352,54 640,388,26" fill #A8703F #7A4A2A 60 round ink #3E2517 4
+many "chim/lông cánh dài" "feather" along "M 520 372 L 640 398" count 6 size 116 84 turn 8 -4 vary 0.2 fill #6E4226 #54301C 0 ink #3E2517 2.5 in "chim/cánh"
+many "chim/lông cánh" "scale" along "M 470 300 C 510 300 560 318 600 344" count 6 size 44 34 rows 3 gap 22 turn 62 vary 0.3 fill #B57C48 #8C5731 0 ink #4A2C1A 2 in "chim/cánh"
+path "chim/mỏ" "M 330 210 C 306 208 288 216 272 230 C 292 240 314 242 334 236 Z" fill #E9A23B #B8701F 90 ink #3E2517 3.5 on "chim/thân"
+path "chim/kẽ mỏ" "M 280 229 C 300 226 318 225 334 226" ink #3E2517 2 on "chim/mỏ"
+eye "chim/mắt" 362,206 14 look -1,0
+many "nền/cỏ gần" "blade" along "M 170 556 C 240 548 300 550 340 560" count 11 size 74 50 turn -100 -80 vary 0.8 fill #7F9A55 #5F7B3E 0
+many "nền/cỏ phải" "blade" along "M 700 556 C 760 548 820 550 860 558" count 10 size 58 80 turn -105 -80 vary 0.8 fill #8CA75F #66823F 0

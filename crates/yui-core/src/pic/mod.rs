@@ -9,9 +9,17 @@
 //! group "con gà" scale 1.3
 //! ```
 //!
+//! Two more kinds write the curves for the painter: `body` grows one skin
+//! over a row of joints ([`body`]), `many` repeats a feather or a leaf along
+//! a line, each a little different ([`many`]).
+//!
 //! The curves come from the model; the hand does not. How a line swells,
 //! thins, trembles and ends is Yui's own ([`Brush`]), the same for the same
 //! part every time. Pure: tested without a window.
+
+pub mod body;
+pub mod many;
+pub mod proof;
 
 use std::fmt;
 
@@ -20,6 +28,8 @@ use tiny_skia::{FillRule, Mask as SkMask, PathBuilder, Transform};
 
 use crate::art::{Canvas, Rgba};
 use crate::draw::parse_color;
+use body::Bones;
+use many::Many;
 
 /// Most curve pieces in one path, and the longest its text may be.
 pub const MAX_PIECES: usize = 600;
@@ -63,6 +73,9 @@ pub struct Fill {
     pub to: Option<(String, f64)>,
     /// Watercolour: darker at the rim, uneven inside.
     pub wash: bool,
+    /// Swelling: light from the upper left, its own shade on the other
+    /// side and a little light back from below.
+    pub round: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +101,11 @@ pub struct Path {
     /// Joined to this other part: moved until it reaches into it. The model
     /// says what belongs together, Yui measures where that is.
     pub on: Option<String>,
+    /// Put under this other part, wherever that lies in the pile.
+    pub under: Option<String>,
+    /// What the curves are made from, when the painter gave that instead.
+    pub bones: Option<Bones>,
+    pub many: Option<Many>,
 }
 
 fn num(v: f64) -> String {
@@ -119,11 +137,47 @@ fn svg(d: &BezPath) -> String {
 
 impl fmt::Display for Path {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "path {} {}", quote(&self.name), quote(&svg(&self.d)))?;
+        let name = quote(&self.name);
+        if let Some(b) = &self.bones {
+            let row = |r: &Vec<(f64, f64, f64)>| {
+                let j: Vec<String> = r
+                    .iter()
+                    .map(|c| format!("{},{},{}", num(c.0), num(c.1), num(c.2)))
+                    .collect();
+                j.join(" ")
+            };
+            let rows: Vec<String> = b.rows.iter().map(row).collect();
+            write!(f, "body {name} {} blend {}", quote(&rows.join(" | ")), num(b.blend))?;
+        } else if let Some(m) = &self.many {
+            write!(
+                f,
+                "many {name} {} along {} count {}",
+                quote(&m.what),
+                quote(&svg(&m.along)),
+                m.count
+            )?;
+            write!(
+                f,
+                " size {} {} turn {} {}",
+                num(m.size.0),
+                num(m.size.1),
+                num(m.turn.0),
+                num(m.turn.1)
+            )?;
+            write!(f, " rows {} gap {} vary {:.2}", m.rows, num(m.gap), m.vary)?;
+            if m.mirrored {
+                write!(f, " mirrored")?;
+            }
+        } else {
+            write!(f, "path {name} {}", quote(&svg(&self.d)))?;
+        }
         if let Some(c) = &self.fill {
             write!(f, " {} {}", if c.wash { "wash" } else { "fill" }, c.color)?;
             if let Some((to, a)) = &c.to {
                 write!(f, " {to} {}", num(*a))?;
+            }
+            if c.round {
+                write!(f, " round")?;
             }
         }
         if let Some(i) = &self.ink {
@@ -143,6 +197,9 @@ impl fmt::Display for Path {
         }
         if let Some(w) = &self.on {
             write!(f, " on {}", quote(w))?;
+        }
+        if let Some(w) = &self.under {
+            write!(f, " under {}", quote(w))?;
         }
         Ok(())
     }
@@ -185,7 +242,22 @@ fn toks(line: &str) -> Result<Vec<Tok>, String> {
     Ok(out)
 }
 
-pub const HOW: &str = "path \"tên\" \"M X Y C ... Z\" [fill|wash #MÀU [#MÀU2 GÓC]] [ink #MÀU RỘNG [brush ink|pencil|marker|brush] [edge #MÀU RỘNG]] [alpha 0-1] [soft N] [in \"tên phần\"] [on \"tên phần\"]";
+const HOW_LOOK: &str = "[fill|wash #MÀU [#MÀU2 GÓC] [round]] [ink #MÀU RỘNG [brush ink|pencil|marker|brush] [edge #MÀU RỘNG]] [alpha 0-1] [soft N] [in \"phần\"] [on \"phần\"] [under \"phần\"]";
+
+/// How a line of this verb is written.
+pub fn how(verb: &str) -> String {
+    let head = match verb {
+        "body" => "body \"tên\" \"X,Y,R X,Y,R ... | X,Y,R ...\" [blend N]",
+        "many" => {
+            "many \"tên\" \"feather|scale|leaf|petal|blade|tile|drop|dot|star\" along \"M X Y C ...\" count N size S [S2] [turn A [B]] [rows R gap G] [vary 0-1]"
+        }
+        _ => "path \"tên\" \"M X Y C ... Z\"",
+    };
+    format!("{head} {HOW_LOOK}")
+}
+
+/// Verbs that make a part of a picture.
+pub const VERBS: [&str; 3] = ["path", "body", "many"];
 
 fn color(w: &str) -> Result<String, String> {
     parse_color(w)
@@ -193,33 +265,55 @@ fn color(w: &str) -> Result<String, String> {
         .ok_or_else(|| format!("path: \"{w}\" không phải màu (#RRGGBB)"))
 }
 
-/// A `path` line, verb included.
+/// A line that makes a part, verb included.
 pub fn parse(line: &str) -> Result<Path, String> {
     let t = toks(line)?;
     let mut it = t.into_iter().peekable();
-    match it.next() {
-        Some(Tok::Word(w)) if w.eq_ignore_ascii_case("path") => {}
-        _ => return Err(format!("Viết đúng: {HOW}")),
-    }
+    let verb = match it.next() {
+        Some(Tok::Word(w)) if VERBS.contains(&w.to_ascii_lowercase().as_str()) => w.to_ascii_lowercase(),
+        _ => return Err(format!("Viết đúng: {}", how("path"))),
+    };
+    let wrong = |e: &str| format!("{verb}: {e}. Viết đúng: {}", how(&verb));
     let (Some(Tok::Str(name)), Some(Tok::Str(d))) = (it.next(), it.next()) else {
-        return Err(format!(
-            "path: cần tên rồi đường, đều trong ngoặc kép. Viết đúng: {HOW}"
-        ));
+        return Err(wrong("cần tên rồi hình, đều trong ngoặc kép"));
     };
     if name.trim().is_empty() || name.chars().count() > 80 {
-        return Err("path: tên rỗng hoặc dài quá 80 ký tự".into());
+        return Err(format!("{verb}: tên rỗng hoặc dài quá 80 ký tự"));
     }
     if d.len() > MAX_CHARS {
-        return Err(format!("path: đường dài quá {MAX_CHARS} ký tự; chia thành nhiều phần"));
+        return Err(format!("{verb}: dài quá {MAX_CHARS} ký tự; chia thành nhiều phần"));
     }
-    let d = BezPath::from_svg(d.trim()).map_err(|e| format!("path \"{name}\": đường sai cú pháp ({e})"))?;
-    if d.elements().len() < 2 || d.elements().len() > MAX_PIECES {
-        return Err(format!("path \"{name}\": cần từ 2 tới {MAX_PIECES} đoạn"));
-    }
-    let b = d.bounding_box();
-    if !b.is_finite() || b.x0 < -20_000.0 || b.x1 > 20_000.0 || b.y0 < -20_000.0 || b.y1 > 20_000.0 {
-        return Err(format!("path \"{name}\": toạ độ quá xa tờ giấy"));
-    }
+    let curves =
+        |d: &str| BezPath::from_svg(d.trim()).map_err(|e| format!("{verb} \"{name}\": đường sai cú pháp ({e})"));
+    let (mut bones, mut many) = (None, None);
+    let d = match verb.as_str() {
+        "body" => {
+            bones = Some(Bones::parse(&d)?);
+            BezPath::new()
+        }
+        "many" => {
+            Many::motif(d.trim())?;
+            many = Some(Many {
+                what: d.trim().to_string(),
+                along: BezPath::new(),
+                count: 0,
+                size: (0.0, 0.0),
+                turn: (0.0, 0.0),
+                rows: 1,
+                gap: 0.0,
+                vary: 0.35,
+                mirrored: false,
+            });
+            BezPath::new()
+        }
+        _ => {
+            let d = curves(&d)?;
+            if d.elements().len() < 2 || d.elements().len() > MAX_PIECES {
+                return Err(format!("path \"{name}\": cần từ 2 tới {MAX_PIECES} đoạn"));
+            }
+            d
+        }
+    };
     let mut p = Path {
         name: name.trim().to_string(),
         d,
@@ -229,6 +323,9 @@ pub fn parse(line: &str) -> Result<Path, String> {
         soft: 0.0,
         within: None,
         on: None,
+        under: None,
+        bones,
+        many,
     };
     let number = |t: Option<&Tok>| match t {
         Some(Tok::Word(w)) => w
@@ -240,7 +337,7 @@ pub fn parse(line: &str) -> Result<Path, String> {
     };
     while let Some(t) = it.next() {
         let Tok::Word(w) = t else {
-            return Err(format!("path: thừa chuỗi chữ. Viết đúng: {HOW}"));
+            return Err(wrong("thừa chuỗi chữ"));
         };
         match w.to_ascii_lowercase().as_str() {
             k @ ("fill" | "wash") => {
@@ -254,6 +351,7 @@ pub fn parse(line: &str) -> Result<Path, String> {
                     color: color(&c)?,
                     to: None,
                     wash: k == "wash",
+                    round: false,
                 };
                 if let Some(Tok::Word(c2)) = it.peek()
                     && c2.starts_with('#')
@@ -320,13 +418,63 @@ pub fn parse(line: &str) -> Result<Path, String> {
                     .ok_or("path: soft cần một số")?
                     .clamp(0.0, 200.0)
             }
-            k @ ("in" | "on") => match it.next() {
-                Some(Tok::Str(n)) if k == "in" => p.within = Some(n),
-                Some(Tok::Str(n)) => p.on = Some(n),
-                _ => return Err(format!("path: {k} cần tên phần trong ngoặc kép")),
+            k @ ("in" | "on" | "under") => match it.next() {
+                Some(Tok::Str(n)) => match k {
+                    "in" => p.within = Some(n),
+                    "on" => p.on = Some(n),
+                    _ => p.under = Some(n),
+                },
+                _ => return Err(wrong(&format!("{k} cần tên phần trong ngoặc kép"))),
             },
-            o => return Err(format!("path: không hiểu \"{o}\". Viết đúng: {HOW}")),
+            "round" => {
+                if let Some(f) = &mut p.fill {
+                    f.round = true;
+                }
+            }
+            "along" => match (it.next(), &mut p.many) {
+                (Some(Tok::Str(d)), Some(m)) => m.along = curves(&d)?,
+                _ => return Err(wrong("along cần một đường trong ngoặc kép")),
+            },
+            "mirrored" => {
+                if let Some(m) = &mut p.many {
+                    m.mirrored = true;
+                }
+            }
+            k @ ("blend" | "count" | "size" | "turn" | "rows" | "gap" | "vary") => {
+                let v = number(it.next().as_ref()).ok_or_else(|| wrong(&format!("{k} cần một số")))?;
+                let two = matches!(k, "size" | "turn").then(|| number(it.peek())).flatten();
+                if two.is_some() {
+                    it.next();
+                }
+                match (k, &mut p.bones, &mut p.many) {
+                    ("blend", Some(b), _) => b.blend = v.clamp(0.0, 400.0),
+                    ("count", _, Some(m)) => m.count = v.clamp(0.0, many::MOST as f64) as usize,
+                    ("size", _, Some(m)) => m.size = (v.abs(), two.unwrap_or(v).abs()),
+                    ("turn", _, Some(m)) => m.turn = (v, two.unwrap_or(v)),
+                    ("rows", _, Some(m)) => m.rows = v.clamp(1.0, 40.0) as usize,
+                    ("gap", _, Some(m)) => m.gap = v,
+                    ("vary", _, Some(m)) => m.vary = v.clamp(0.0, 1.0),
+                    _ => return Err(wrong(&format!("không có {k}"))),
+                }
+            }
+            o => return Err(wrong(&format!("không hiểu \"{o}\""))),
         }
+    }
+    if let Some(m) = &mut p.many {
+        if m.along.elements().len() < 2 || m.count == 0 || m.size.0 <= 0.0 {
+            return Err(wrong("cần along, count và size"));
+        }
+        if m.count * m.rows > many::MOST {
+            return Err(format!("many: nhiều quá {} cái", many::MOST));
+        }
+        if m.rows > 1 && m.gap == 0.0 {
+            m.gap = m.size.0 * 0.55;
+        }
+    }
+    p.grow();
+    let b = p.d.bounding_box();
+    if !b.is_finite() || b.x0 < -20_000.0 || b.x1 > 20_000.0 || b.y0 < -20_000.0 || b.y1 > 20_000.0 {
+        return Err(format!("{verb} \"{}\": toạ độ quá xa tờ giấy", p.name));
     }
     if p.fill.is_none() && p.ink.is_none() {
         return Err("path: cần fill (màu trong) hoặc ink (nét viền)".into());
@@ -409,11 +557,38 @@ pub fn belongs(part: &str, thing: &str) -> bool {
 }
 
 impl Path {
+    /// The curves, from the bones or the repeats they are made of.
+    fn grow(&mut self) {
+        if let Some(b) = &self.bones {
+            self.d = b.outline();
+        } else if let Some(m) = &self.many {
+            self.d = BezPath::new();
+            for o in m.each(seed_of(&self.name)) {
+                self.d.extend(o.d);
+            }
+        }
+    }
+
     /// The same part, moved and scaled as `a` says; `k` is how much lengths
     /// grow.
     pub fn mapped(&self, a: Affine, k: f64) -> Path {
         let mut p = self.clone();
         p.d.apply_affine(a);
+        if let Some(b) = &mut p.bones {
+            b.map(
+                |x, y| {
+                    let q = a * Point::new(x, y);
+                    (q.x, q.y)
+                },
+                k,
+            );
+        }
+        if let Some(m) = &mut p.many {
+            m.along.apply_affine(a);
+            m.size = (m.size.0 * k, m.size.1 * k);
+            m.gap *= k;
+            m.mirrored ^= a.determinant() < 0.0;
+        }
         p.soft *= k;
         if let Some(i) = &mut p.ink {
             i.width *= k;
@@ -499,7 +674,7 @@ pub fn affine(op: &Op, b: (f64, f64, f64, f64)) -> (Affine, f64) {
 // ---------------------------------------------------------------- noise
 
 /// 0..1, always the same for the same place.
-fn hash(x: i64, y: i64, seed: u64) -> f64 {
+pub(crate) fn hash(x: i64, y: i64, seed: u64) -> f64 {
     let mut h = seed ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -864,9 +1039,41 @@ fn lit(c: Rgba, by: f64) -> Rgba {
 /// they get; `within` keeps it inside another part; `shown` (0..1) is how
 /// far the hand has got: the colour spreads first, then the line runs.
 pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover>, alpha: f64, shown: f64) {
-    let d = to * p.d.clone();
-    let canvas = (c.w, c.h);
     let seed = seed_of(&p.name);
+    let Some(m) = &p.many else {
+        let d = to * p.d.clone();
+        return lay(c, p, &d, &d, k, within, alpha, shown, seed, 0.0);
+    };
+    let all = m.each(seed);
+    let n = (all.len() as f64 * shown.clamp(0.0, 1.0)).ceil() as usize;
+    for (i, o) in all.into_iter().take(n).enumerate() {
+        let one = seed ^ (i as u64 * 77_003);
+        lay(c, p, &(to * o.d), &(to * o.line), k, within, alpha, 1.0, one, o.light);
+    }
+}
+
+/// How wide the light goes over from bright to dark on a round thing.
+fn swell(d: &BezPath, k: f64) -> f64 {
+    let b = d.bounding_box();
+    (b.width().min(b.height()) * 0.20).clamp(2.0, 60.0 * k)
+}
+
+/// One closed or open shape with the look of `p`; `light` is how much
+/// lighter than the others it is.
+#[allow(clippy::too_many_arguments)]
+fn lay(
+    c: &mut Canvas,
+    p: &Path,
+    d: &BezPath,
+    line: &BezPath,
+    k: f64,
+    within: Option<&Cover>,
+    alpha: f64,
+    shown: f64,
+    seed: u64,
+    light: f64,
+) {
+    let canvas = (c.w, c.h);
     let alpha = (p.alpha * alpha) as f32;
     let soft = p.soft * k;
     let shown = shown.clamp(0.0, 1.0);
@@ -876,8 +1083,12 @@ pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover
         _ => 0.0,
     };
     if let Some(f) = &p.fill
-        && let Some(path) = sk(&d)
-        && let Some(cover) = Cover::of(&path, canvas, soft * 3.0)
+        && let Some(path) = sk(d)
+        && let Some(cover) = Cover::of(
+            &path,
+            canvas,
+            (soft * 3.0).max(if f.round { swell(d, k) * 3.0 } else { 0.0 }),
+        )
     {
         let cover = if soft > 0.0 { cover.blurred(soft) } else { cover };
         let col = parse_color(&f.color).unwrap_or(crate::art::ACCENT);
@@ -887,6 +1098,10 @@ pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover
         let rim = f
             .wash
             .then(|| cover.blurred((b.width().min(b.height()) * 0.05).clamp(2.0, 18.0 * k)));
+        // Its swelling: how much more of it lies on one side of a point
+        // than on the other, seen through a wide blur.
+        let far_side = swell(d, k);
+        let hill = f.round.then(|| cover.blurred(far_side));
         // Spreading from where the pen would be put down.
         let spread = if split > 0.0 { (shown / split).min(1.0) } else { 1.0 };
         let reach = b.width().hypot(b.height()).max(1.0);
@@ -897,11 +1112,25 @@ pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover
                 let half = (b.width() * co.abs() + b.height() * s.abs()).max(1.0) / 2.0;
                 q = mix(q, g, (((x - cx) * co + (y - cy) * s) / half + 1.0) / 2.0);
             }
+            if light != 0.0 {
+                q = lit(q, light);
+            }
+            if let Some(h) = &hill {
+                let at = |s: f64| h.at((x - 0.62 * s) as i32, (y - 0.78 * s) as i32) as f64;
+                // Falls away towards the light, and away from it.
+                let slope = at(-far_side) - at(far_side);
+                let core = smooth((-slope - 0.10) / 0.60);
+                let glow = smooth((slope - 0.22) / 0.62);
+                q = lit(q, 0.34 * glow - 0.36 * core);
+                // Light thrown back from the ground, along the lower rim.
+                let back = smooth((-slope - 0.62) / 0.3);
+                q = lit(q, 0.14 * back);
+            }
             let mut a = alpha;
             if let Some(r) = &rim {
                 let edge = 1.0 - r.at(x as i32, y as i32) as f64;
-                let pool = cloud(x / (46.0 * k), y / (46.0 * k), seed) * 0.6
-                    + cloud(x / (17.0 * k), y / (17.0 * k), seed ^ 9) * 0.4;
+                let pool = cloud(x / (90.0 * k), y / (90.0 * k), seed) * 0.6
+                    + cloud(x / (34.0 * k), y / (34.0 * k), seed ^ 9) * 0.4;
                 q = lit(q, -0.30 * edge - 0.07 * pool);
                 a *= (0.90 + 0.10 * pool) as f32;
             } else {
@@ -932,7 +1161,7 @@ pub fn paint(c: &mut Canvas, p: &Path, to: Affine, k: f64, within: Option<&Cover
     let over = (0..passes).map(|p| (p, own, 0.0));
     for (pass, col, more) in edge.map(|(c, w)| (0, c, w)).into_iter().chain(over) {
         let mut b = PathBuilder::new();
-        let mut all = strokes(&d, width, i.brush, seed, pass);
+        let mut all = strokes(line, width, i.brush, seed, pass);
         for d in all.iter_mut().flatten() {
             d.r += more;
         }
@@ -1098,6 +1327,42 @@ mod tests {
             assert_eq!(beak(x).joined(&head).d, beak(x).d, "{x}");
         }
         assert!(beak(1.0).to_string().ends_with("on \"đầu\""));
+    }
+
+    #[test]
+    fn a_body_and_a_row_of_feathers_are_kept_as_they_were_said() {
+        for l in [
+            "body \"vịt/thân\" \"300,400,60 420,390,90 | 330,360,36 300,260,44\" blend 30 fill #F2C14E #D08B2A 90 round ink #4A2E14 4",
+            "many \"gà/lông ngực\" \"scale\" along \"M 300 300 C 340 280 400 280 440 310\" count 7 size 30 22 rows 3 gap 14 turn 80 100 fill #C98B3C ink #6B4218 1.5 in \"gà/thân\" under \"gà/cánh\"",
+        ] {
+            let p = parse(l).unwrap();
+            assert!(!p.d.elements().is_empty(), "{l}");
+            let again = parse(&p.to_string()).unwrap();
+            assert_eq!(again.to_string(), p.to_string());
+            // Flipped twice is as it was.
+            let flip = Affine::translate((800.0, 0.0)) * Affine::scale_non_uniform(-1.0, 1.0);
+            let back = p.mapped(flip, 1.0).mapped(flip, 1.0);
+            assert_eq!(back.to_string(), p.to_string());
+            // Printed after a move, it grows to the same place.
+            let far = p.mapped(Affine::translate((50.0, 20.0)), 1.0);
+            let (a, b) = (far.d.bounding_box(), parse(&far.to_string()).unwrap().d.bounding_box());
+            assert!((a.x0 - b.x0).abs() < 1.5 && (a.y1 - b.y1).abs() < 1.5, "{a:?} {b:?}");
+        }
+        assert!(parse("many \"a\" \"leaf\" count 5 size 9 fill #FFFFFF").is_err());
+        assert!(parse("body \"a\" \"1,2\" fill #FFFFFF").is_err());
+    }
+
+    #[test]
+    fn a_round_thing_is_light_above_and_dark_below() {
+        let c = canvas(&["body \"a\" \"200,150,100\" fill #808080 round"], 1.0);
+        let at = |x: usize, y: usize| c.px[y * 400 + x] & 0xFF;
+        assert!(
+            at(150, 90) > at(200, 150) + 8 && at(200, 150) > at(245, 215) + 8,
+            "{} {} {}",
+            at(150, 90),
+            at(200, 150),
+            at(245, 215)
+        );
     }
 
     #[test]
