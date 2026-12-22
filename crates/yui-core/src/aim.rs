@@ -364,6 +364,22 @@ pub fn address(name: &str) -> Option<(i32, i32)> {
     Some((c, row.parse().ok().filter(|r| *r > 0)?))
 }
 
+/// The cells a sentence speaks of ("ô B2 có số 100 chưa?"), at most five.
+pub fn cells_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split(|c: char| !c.is_alphanumeric()) {
+        // Written as cells are: "B2", not "b2" nor "mp3".
+        if w.starts_with(|c: char| c.is_ascii_uppercase())
+            && let Some((c, r)) = address(w)
+            && !out.contains(&cell_name(c, r))
+            && out.len() < 5
+        {
+            out.push(cell_name(c, r));
+        }
+    }
+    out
+}
+
 /// (column, row), both from 1, as "B20".
 pub fn cell_name(mut col: i32, row: i32) -> String {
     let mut s = String::new();
@@ -601,6 +617,12 @@ pub fn merge_lines(rects: &[Rect]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cells_are_found_in_a_question() {
+        assert_eq!(cells_in("Số 100 ở ô B2 hay ô B1, B2?"), ["B2", "B1"]);
+        assert!(cells_in("Tệp mp3 đã mở chưa? 100").is_empty());
+    }
 
     fn n(role: i32, name: &str, x: i32, y: i32, w: i32, h: i32) -> Node {
         Node {

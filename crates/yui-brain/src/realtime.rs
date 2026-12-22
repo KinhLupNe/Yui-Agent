@@ -58,6 +58,7 @@ ACT
 - Say what should be so, not how the hands get there: type @"ô B2" "100", fill, set. Something that is so already is left alone.
 - One act at a time: call it once and wait for its receipt, however long it takes; the same call again only brings the same receipt. Lines with numbers need a frame from after the last act.
 - READ THE RECEIPT, line by line. ĐẠT: done, with what the app itself says of it. KHÔNG LÀM ĐƯỢC: not done; it says why, whether anything was touched and which names come close: act on that, never send the same line again. KHÔNG RÕ: done once, but the app does not tell what came of it: look at the new frame and decide yourself. CHƯA LÀM: never ran; call it again only if it is still wanted. ĐÃ LÀM RỒI: it is done, go on.
+- The app is right, a picture can fool you: a cell the receipt says is ĐẠT is that cell, even if it looks like the one beside it. Never tell the user you missed because of how it looks.
 - Tell the user only what the receipt or the new frame says: never "xong", "đã mở" or a number before that, never "done" for KHÔNG RÕ without looking. Continue from the last step done, do not start over.
 - A dialog in the way is told with its words and buttons: answer it first.
 - Asked to make up data ("bịa số liệu", "điền thử"): a small real-looking table, headings and 4-6 rows that fit the topic, in one fill from the cell the user chose (else A1). One number is not a data set.
@@ -128,7 +129,7 @@ pub fn tools() -> Value {
           json!({ "target": s("what to find, e.g. 'nút Gửi' or 'ô tìm kiếm của YouTube'") }), &["target"]),
         f("inspect", "See the screen sharp (for small or crowded things). With no arguments: the whole screen. With x, y, w, h on the 0-1000 ruler: only that part, enlarged. The image comes back next with an id i1; a point in it is @\"i1 X,Y\", 0-1000 over that image.",
           json!({ "x": { "type": "NUMBER" }, "y": { "type": "NUMBER" }, "w": { "type": "NUMBER" }, "h": { "type": "NUMBER" } }), &[]),
-        f("check", "Ask a yes/no question about the screen as the user sees it now, Yui's drawings included.",
+        f("check", "Ask a yes/no question about the screen as the user sees it now, Yui's drawings included. The answer has two parts: what the app itself says (sure), and what an eye on the picture thinks (it can be off by a cell or a row). When they differ, the app is right.",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
         f("draw", "Show things on screen without acting, e.g. marker @\"dòng 'Tổng quan'\": the shape is fitted to the real frame of the thing.",
           json!({ "lines": s("draw lines, one per line") }), &["lines"]),
