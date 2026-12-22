@@ -18,6 +18,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod board;
+mod settings;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -51,10 +54,59 @@ struct Bar {
     voice: AtomicBool,
     /// What the listener was last told.
     hearing: Mutex<Option<bool>>,
+    /// The ears are `yui live` (Live mode, design 8), not `yui listen`.
+    live: AtomicBool,
+    /// Live could not be used: run `yui listen` from now on.
+    live_failed: AtomicBool,
 }
 
 /// The tray's voice item, to update its text.
 struct VoiceItem(MenuItem<tauri::Wry>);
+
+/// The key that opens the bar this run (None: none could be taken).
+pub(crate) struct HotkeyNow(pub Option<String>);
+
+/// Show or hide Yui's own windows in screenshots and recordings.
+pub(crate) fn apply_capture(app: &AppHandle, show: bool) {
+    #[cfg(windows)]
+    if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+        win::set_capture(h, show);
+    }
+    #[cfg(not(windows))]
+    let _ = (app, show);
+}
+
+/// Restart yui.exe so it takes new settings (the ears loop starts it again).
+pub(crate) fn restart_ears(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    bar.live_failed.store(false, Ordering::SeqCst);
+    if let Some(stdin) = bar.ears.lock().unwrap().as_mut() {
+        let _ = writeln!(stdin, "quit");
+        let _ = stdin.flush();
+    }
+}
+
+/// The tray's tooltip says what Yui is doing (design 7.5).
+fn tray_status(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    let key = app
+        .try_state::<HotkeyNow>()
+        .and_then(|h| h.0.clone())
+        .map(|k| format!(" · {k} để mở"))
+        .unwrap_or_default();
+    let what = if *bar.busy.lock().unwrap() {
+        "đang làm việc, gửi màn hình cho Google Gemini"
+    } else if !bar.voice.load(Ordering::SeqCst) {
+        "tắt nghe"
+    } else if bar.live.load(Ordering::SeqCst) {
+        "sẵn sàng (nói chuyện liên tục)"
+    } else {
+        "sẵn sàng (giữ phím để nói)"
+    };
+    if let Some(t) = app.tray_by_id("yui") {
+        let _ = t.set_tooltip(Some(format!("Yui: {what}{key}")));
+    }
+}
 
 #[derive(Clone, Serialize)]
 struct LevelEvent {
@@ -87,6 +139,79 @@ fn yui_exe() -> PathBuf {
     PathBuf::from("yui")
 }
 
+/// Where Yui Live writes its flow log (one file per run).
+fn trace_dir() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Yui")
+            .join("logs"),
+    )
+}
+
+#[derive(serde::Serialize)]
+struct TraceFile {
+    name: String,
+    size: u64,
+}
+
+/// The flow logs, newest first.
+#[tauri::command]
+fn trace_list() -> Vec<TraceFile> {
+    let Some(dir) = trace_dir() else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<TraceFile> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !name.ends_with(".jsonl") {
+                return None;
+            }
+            Some(TraceFile {
+                name,
+                size: e.metadata().ok()?.len(),
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| b.name.cmp(&a.name));
+    v
+}
+
+/// The part of a flow log from byte `from` on (the viewer follows a
+/// running log by asking for what came after what it has).
+#[tauri::command]
+fn trace_read(name: String, from: u64) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if name.contains(['/', '\\']) || name.contains("..") || !name.ends_with(".jsonl") {
+        return Err("tên file không hợp lệ".into());
+    }
+    let dir = trace_dir().ok_or("không có thư mục LOCALAPPDATA")?;
+    let mut f = std::fs::File::open(dir.join(&name)).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.take(8 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    // Only whole lines: a line being written stays for the next read.
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    buf.truncate(end);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Open the flow-log viewer (tray menu).
+fn open_trace(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("log") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let _ = tauri::WebviewWindowBuilder::new(app, "log", tauri::WebviewUrl::App("log.html".into()))
+        .title("Yui: nhật ký luồng")
+        .inner_size(1360.0, 860.0)
+        .min_inner_size(900.0, 500.0)
+        .build();
+}
+
 fn log_path() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui");
     std::fs::create_dir_all(&dir).ok()?;
@@ -98,18 +223,18 @@ mod win {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     pub fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
         w.hwnd().ok().map(|h| HWND(h.0))
     }
 
-    /// Hide the bar from screenshots, recordings and the model's images.
-    pub fn exclude_from_capture(h: HWND) {
+    /// Show (true) or hide (false) the window in captures.
+    pub fn set_capture(h: HWND, show: bool) {
         // SAFETY: our own top-level window.
         unsafe {
-            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+            let _ = SetWindowDisplayAffinity(h, if show { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE });
         }
     }
 
@@ -124,19 +249,23 @@ mod win {
         }
     }
 
+    /// Never a taskbar button, even after a hide and show (Tauri's skip
+    /// taskbar is undone by those): a button coming and going makes a
+    /// centred taskbar shift, and Yui's rings with it.
+    pub fn set_tool_window(h: HWND) {
+        // SAFETY: reading and writing our own window's extended style.
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let ex = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex);
+        }
+    }
+
     /// The window in front, unless it is the taskbar or the tray (when the
     /// bar is opened from the tray menu).
     pub fn foreground() -> isize {
         let w = yui_win::focus::foreground();
-        let class = yui_win::focus::class_of(w);
-        if [
-            "Shell_TrayWnd",
-            "Shell_SecondaryTrayWnd",
-            "NotifyIconOverflowWindow",
-            "#32768",
-        ]
-        .contains(&class.as_str())
-        {
+        if yui_win::focus::is_shell_surface(w) {
             return 0;
         }
         w.0
@@ -192,6 +321,7 @@ fn open_bar(app: &AppHandle) {
         }
     }
     hear(app, true);
+    tell_target(app);
     place(&w);
     let _ = w.show();
     let _ = w.set_focus();
@@ -354,6 +484,71 @@ fn barge(app: AppHandle, bar: State<Bar>, text: String) -> Result<bool, String> 
     Ok(stop_only)
 }
 
+/// Live: the window Yui should work on (the one in front when the bar
+/// opened).
+/// One line to yui.exe (live mode only).
+pub(crate) fn tell_ears(app: &AppHandle, line: &str) {
+    let bar = app.state::<Bar>();
+    if bar.live.load(Ordering::SeqCst)
+        && let Some(stdin) = bar.ears.lock().unwrap().as_mut()
+    {
+        let _ = writeln!(stdin, "{}", line.replace(['\n', '\r'], " "));
+        let _ = stdin.flush();
+    }
+}
+
+fn tell_target(app: &AppHandle) {
+    let bar = app.state::<Bar>();
+    let target = *bar.target.lock().unwrap();
+    // The bar's own window: Yui keeps its drawings off it.
+    #[cfg(windows)]
+    let own = app
+        .get_webview_window("bar")
+        .as_ref()
+        .and_then(win::hwnd)
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    #[cfg(not(windows))]
+    let own = 0isize;
+    if bar.live.load(Ordering::SeqCst)
+        && let Some(stdin) = bar.ears.lock().unwrap().as_mut()
+    {
+        if target != 0 {
+            let _ = writeln!(stdin, "target {target}");
+        }
+        if own != 0 {
+            let _ = writeln!(stdin, "bar {own}");
+        }
+        let _ = stdin.flush();
+    }
+}
+
+/// Live: typed words go into the conversation.
+#[tauri::command]
+fn live_text(bar: State<Bar>, text: String) -> Result<(), String> {
+    let text = text.replace(['\n', '\r'], " ").trim().to_string();
+    if text.is_empty() {
+        return Err("Bạn chưa nhập gì".into());
+    }
+    match bar.ears.lock().unwrap().as_mut() {
+        Some(stdin) => {
+            writeln!(stdin, "text {text}").map_err(|e| e.to_string())?;
+            stdin.flush().map_err(|e| e.to_string())
+        }
+        None => Err("Yui chưa sẵn sàng, thử lại sau vài giây".into()),
+    }
+}
+
+/// Which way the bar talks to Yui: "live" or "fallback".
+#[tauri::command]
+fn voice_mode(bar: State<Bar>) -> String {
+    if bar.live.load(Ordering::SeqCst) {
+        "live".into()
+    } else {
+        "fallback".into()
+    }
+}
+
 /// Tell the listener to listen or not (only what changes is sent).
 fn hear(app: &AppHandle, on: bool) {
     let bar = app.state::<Bar>();
@@ -400,6 +595,7 @@ fn set_voice(app: &AppHandle, on: bool) -> bool {
         let _ = item.0.set_text(voice_label(on));
     }
     let _ = app.emit_to("bar", "voice-state", on);
+    tray_status(app);
     on
 }
 
@@ -418,15 +614,30 @@ fn start_ears(app: AppHandle) {
         let mut starts = 0;
         loop {
             starts += 1;
+            // Settings are read again at each start: a restart takes changes.
+            let set = settings::load();
+            let want_live = std::env::var("YUI_LIVE").map(|v| v.trim() != "0").unwrap_or(set.live);
+            let bar = app.state::<Bar>();
+            let live = want_live && !bar.live_failed.load(Ordering::SeqCst);
+            bar.live.store(live, Ordering::SeqCst);
+            tray_status(&app);
             let mut cmd = Command::new(yui_exe());
-            cmd.arg("listen").arg("--bar");
+            for (k, v) in settings::child_env(&set) {
+                if std::env::var_os(k).is_none() {
+                    cmd.env(k, v);
+                }
+            }
+            cmd.arg(if live { "live" } else { "listen" }).arg("--bar");
+            let target = *bar.target.lock().unwrap();
+            if live && target != 0 {
+                cmd.arg("--hwnd").arg(target.to_string());
+            }
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             no_window(&mut cmd);
             let Ok(mut child) = cmd.spawn() else {
                 let _ = app.emit_to("bar", "voice-error", "không chạy được phần nghe (yui.exe)".to_string());
                 return;
             };
-            let bar = app.state::<Bar>();
             *bar.ears.lock().unwrap() = child.stdin.take();
             *bar.hearing.lock().unwrap() = None;
             let visible = app
@@ -439,8 +650,19 @@ fn start_ears(app: AppHandle) {
                     ear_line(&app, &line);
                 }
             }
-            let _ = child.wait();
+            let code = child.wait().ok().and_then(|c| c.code());
             *bar.ears.lock().unwrap() = None;
+            // A Live yui.exe that died while working never said "W 0":
+            // the bar must not stay stuck on "working" (and unfocusable).
+            if live {
+                ear_line(&app, "W 0");
+            }
+            if live && code == Some(5) {
+                // Live is not available: the hotkey-and-transcribe mode.
+                bar.live_failed.store(true, Ordering::SeqCst);
+                let _ = app.emit_to("bar", "voice-mode", "fallback".to_string());
+                continue;
+            }
             if starts >= 5 {
                 let _ = app.emit_to("bar", "voice-error", "phần nghe dừng nhiều lần, đã tắt".to_string());
                 return;
@@ -473,16 +695,44 @@ fn ear_line(app: &AppHandle, line: &str) {
         "F" => app.emit_to("bar", "voice-final", rest),
         "X" => app.emit_to("bar", "voice-none", ()),
         "N" => app.emit_to("bar", "voice-note", rest),
+        "M" => {
+            let mode = if rest.starts_with("live") { "live" } else { "fallback" };
+            app.emit_to("bar", "voice-mode", mode.to_string())
+        }
+        "U" => app.emit_to("bar", "live-user", rest),
+        "Y" => app.emit_to("bar", "live-yui", rest),
+        "T" => app.emit_to("bar", "live-tool", rest),
+        "W" => {
+            let on = rest.trim() == "1";
+            // Keeps the ears on while the bar is hidden.
+            *app.state::<Bar>().busy.lock().unwrap() = on;
+            // While Yui works the bar must not take focus from the target.
+            #[cfg(windows)]
+            if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+                win::set_no_activate(h, on);
+            }
+            tray_status(app);
+            app.emit_to("bar", "live-working", on)
+        }
         "E" => app.emit_to("bar", "voice-error", rest),
+        "B" => {
+            board::from_yui(app, &rest);
+            return;
+        }
         _ => return,
     };
 }
 
 fn main() {
-    let hotkey = std::env::var("YUI_BAR_HOTKEY").ok().filter(|h| !h.trim().is_empty());
+    let set = settings::load();
+    let hotkey = std::env::var("YUI_BAR_HOTKEY")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .or(set.hotkey.clone());
 
     tauri::Builder::default()
         .manage(Bar::default())
+        .manage(board::Boards::default())
         // A second start (the shortcut clicked again) opens this bar.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_bar(app)))
         .plugin(
@@ -494,10 +744,36 @@ fn main() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![submit, hide, barge, listen, toggle_voice])
+        .invoke_handler(tauri::generate_handler![
+            submit,
+            hide,
+            barge,
+            listen,
+            toggle_voice,
+            live_text,
+            voice_mode,
+            trace_list,
+            trace_read,
+            board::board_info,
+            board::board_image,
+            board::board_view,
+            board::board_user,
+            board::board_save,
+            board::board_open,
+            board::board_new,
+            board::board_closed,
+            settings::settings_get,
+            settings::settings_set
+        ])
         .setup(move |app| {
-            let voice_on = std::env::var("YUI_VOICE").map(|v| v.trim() != "0").unwrap_or(true);
+            let voice_on = std::env::var("YUI_VOICE")
+                .map(|v| v.trim() != "0")
+                .unwrap_or(set.voice_on_start);
             app.state::<Bar>().voice.store(voice_on, Ordering::SeqCst);
+            #[cfg(windows)]
+            if let Some(h) = app.get_webview_window("bar").as_ref().and_then(win::hwnd) {
+                win::set_tool_window(h);
+            }
             start_ears(app.handle().clone());
             // The user's choice first, then the defaults.
             let mut tried = Vec::new();
@@ -520,7 +796,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("bar")
                 && let Some(h) = win::hwnd(&w)
             {
-                win::exclude_from_capture(h);
+                win::set_capture(h, set.show_in_capture);
             }
 
             let open_label = match &chosen {
@@ -533,8 +809,12 @@ fn main() {
             };
             let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let voice = MenuItem::with_id(app, "voice", voice_label(voice_on), true, None::<&str>)?;
+            app.manage(HotkeyNow(chosen.clone()));
+            let boardi = MenuItem::with_id(app, "board", "Mở bảng vẽ", true, None::<&str>)?;
+            let setti = MenuItem::with_id(app, "settings", "Cài đặt", true, None::<&str>)?;
+            let trace = MenuItem::with_id(app, "trace", "Xem nhật ký luồng", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Thoát Yui", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &voice, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &voice, &boardi, &trace, &setti, &quit])?;
             app.manage(VoiceItem(voice.clone()));
             let mut tray = TrayIconBuilder::with_id("yui")
                 .tooltip(tip)
@@ -553,6 +833,9 @@ fn main() {
                 })
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => open_bar(app),
+                    "trace" => open_trace(app),
+                    "board" => board::open_window(app),
+                    "settings" => settings::open_window(app),
                     "voice" => {
                         let on = !app.state::<Bar>().voice.load(Ordering::SeqCst);
                         set_voice(app, on);
@@ -569,6 +852,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            tray_status(app.handle());
 
             // Say once which key opens the bar, or that none could be taken.
             let notice = match &chosen {

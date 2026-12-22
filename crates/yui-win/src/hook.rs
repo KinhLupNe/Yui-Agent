@@ -68,6 +68,12 @@ pub fn ms_since_touch() -> u64 {
     }
 }
 
+/// The user's input so far was the request itself (typing it in the bar
+/// and pressing Enter): it is not a takeover of what Yui does next.
+pub fn forget_touch() {
+    LAST_TOUCH_MS.store(u64::MAX, Ordering::SeqCst);
+}
+
 fn now_ms() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
 }

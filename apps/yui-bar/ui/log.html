@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yui: nhật ký luồng</title>
+  <link rel="stylesheet" href="log.css">
+  <script src="log.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Nhật ký luồng</h1>
+    <label>Lần chạy
+      <select id="file" aria-label="Chọn lần chạy"></select>
+    </label>
+    <label>Lượt
+      <select id="turn" aria-label="Chọn lượt"><option value="">Tất cả</option></select>
+    </label>
+    <label class="grow">Tìm
+      <input id="find" type="search" placeholder="chữ trong bước hoặc nội dung..." spellcheck="false">
+    </label>
+    <label class="check"><input id="follow" type="checkbox" checked> Theo dõi trực tiếp</label>
+    <label class="check"><input id="quiet" type="checkbox" checked> Ẩn khung hình định kỳ</label>
+    <button id="reload" type="button">Tải lại</button>
+  </header>
+
+  <main>
+    <section>
+      <h2>Tóm tắt từng lượt <small>mốc thời gian tính từ lúc lượt bắt đầu (bạn gõ hoặc bắt đầu nói)</small></h2>
+      <div class="scroll short">
+        <table id="turns">
+          <thead>
+            <tr>
+              <th>Lượt</th><th>Giờ</th><th>Bạn nói/gõ</th>
+              <th title="Lúc bạn ngừng nói">Ngừng nói</th>
+              <th title="Chữ đầu tiên Gemini nghe được">Nghe chữ đầu</th>
+              <th title="Yui bắt đầu trả lời">Yui trả lời</th>
+              <th title="Model gọi tool đầu tiên">Gọi tool</th>
+              <th title="Tool đầu tiên xong">Tool xong</th>
+              <th title="Yui xong lượt">Xong lượt</th>
+              <th>Gọi model ảnh</th>
+              <th class="wide">Dòng thời gian</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="flow">
+      <h2>Sơ đồ luồng <small>mỗi dòng là một bước: mũi tên đi từ phần gửi sang phần nhận; bấm một dòng để xem đủ nội dung</small></h2>
+      <div class="scroll tall" id="flowbox">
+        <div id="lanes" class="row head"></div>
+        <div id="rows"></div>
+      </div>
+    </section>
+
+    <details class="legend">
+      <summary>Cách đọc</summary>
+      <ul>
+        <li><b>Giờ</b>: giờ trên máy bạn. <b>+Δ</b>: cách bước hiện ở dòng trên bao lâu. <b>Từ đầu lượt</b>: cách lúc lượt bắt đầu bao lâu.</li>
+        <li><b>ms</b> trên mũi tên: bước đó kéo dài bao lâu (gọi model, mở phiên, thời gian bạn nói...). Vàng: trên 0,3 giây. Đỏ: trên 1 giây.</li>
+        <li><b>B</b>: số byte gửi/nhận (âm thanh, ảnh, chữ).</li>
+        <li>Các cột: Bạn → Micro → Thanh Yui → Lõi Yui → Gemini Live → Tay (tìm, nhắm, bấm, vẽ) → Mắt (model ảnh) → Màn hình → Lớp vẽ → Chuột/phím → Bộ nhớ → Việc nền.</li>
+        <li>Một chấm trong một cột là việc xảy ra bên trong phần đó (ví dụ Tay tự tính vị trí).</li>
+        <li>Khoá API không bao giờ được ghi; chỗ có khoá hiện là [ẩn].</li>
+      </ul>
+    </details>
+  </main>
+</body>
+</html>

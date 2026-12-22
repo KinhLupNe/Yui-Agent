@@ -78,6 +78,9 @@ pub struct Options {
     /// `X,Y` are physical pixels of the monitor (1:1) instead of the
     /// 1280-px image the model will see.
     pub native_frame: bool,
+    /// Read the window's UI Automation table. Off: targets are pixels only
+    /// (Live mode, button_plan 1).
+    pub table: bool,
 }
 
 /// How a run ended.
@@ -270,6 +273,11 @@ impl Session {
         })
     }
 
+    /// The kept screen frames (for the Live session's video).
+    pub fn frames(&self) -> Option<std::sync::Arc<yui_core::frame::Ring<std::sync::Arc<yui_core::frame::Rgb>>>> {
+        self.eyes.as_ref().map(|e| e.frames())
+    }
+
     /// The newest screen frame as JPEG (waits up to `wait` for the first).
     pub fn screenshot(&self, wait: Duration) -> Option<Vec<u8>> {
         self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)
@@ -443,7 +451,11 @@ impl Session {
             Frame::scaled(monitor, IMAGE_LONG_SIDE)
         };
         self.target = target;
-        self.table = self.uia.table(target, &self.desk)?;
+        self.table = if self.opts.table {
+            self.uia.table(target, &self.desk)?
+        } else {
+            Vec::new()
+        };
         self.watch();
         Ok(())
     }
@@ -931,6 +943,7 @@ impl Session {
             }
             Command::Erase { id } => layer1::erase(*id)?,
             Command::Clear => layer1::clear(),
+            Command::Edit(e) => note = Some(layer1::edit(e)?),
             Command::WaitUser { hint } => {
                 let hint = hint.clone();
                 note = Some(if self.wait_user(&hint, Duration::from_secs(90)) {

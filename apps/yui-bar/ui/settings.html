@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yui: cài đặt</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Cài đặt Yui <small id="version"></small></h1>
+    <form id="form">
+      <fieldset>
+        <legend>Mở và nghe</legend>
+        <label class="row">Phím mở thanh lệnh
+          <input id="hotkey" type="text" placeholder="Ctrl+Alt+Y" spellcheck="false">
+        </label>
+        <p class="hint" id="hotkeyNow"></p>
+        <label class="check"><input id="voice_on_start" type="checkbox"> Bật nghe giọng nói khi Yui khởi động</label>
+        <label class="check"><input id="live" type="checkbox"> Nói chuyện liên tục với Yui (Live). Tắt thì giữ phím để nói.</label>
+      </fieldset>
+      <fieldset>
+        <legend>Hình vẽ</legend>
+        <label class="row">Hình vẽ trên màn hình tự mờ sau
+          <span><input id="draw_fade_s" type="number" min="0" max="600" step="1"> giây</span>
+        </label>
+        <p class="hint">0 nghĩa là giữ nguyên tới khi bảo xoá. Bảng vẽ thì không bao giờ tự mờ.</p>
+        <label class="check"><input id="show_in_capture" type="checkbox"> Hiện thanh Yui và hình vẽ khi chụp, quay hoặc chia sẻ màn hình</label>
+        <p class="hint">Mặc định Yui ẩn khỏi ảnh chụp để không lẫn vào ảnh gửi cho model và video của bạn.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Windows</legend>
+        <label class="check"><input id="start_with_windows" type="checkbox"> Mở Yui khi bật máy</label>
+      </fieldset>
+      <fieldset>
+        <legend>Khoá Gemini</legend>
+        <p id="keys"></p>
+        <p class="hint">Khoá chỉ nằm trong biến môi trường của Windows (<code>GEMINI_API_KEYS</code>, nhiều khoá cách nhau bằng dấu phẩy, hoặc <code>GEMINI_API_KEY</code>). Yui không lưu khoá vào file nào và không hiện khoá ở đây.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Thư mục</legend>
+        <p class="hint">Nhật ký luồng: <code id="logDir"></code></p>
+        <p class="hint">Bảng vẽ đã lưu: <code id="boardsDir"></code></p>
+      </fieldset>
+      <div class="actions">
+        <span id="status" role="status" aria-live="polite"></span>
+        <button type="submit">Lưu</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

@@ -81,6 +81,27 @@ pub fn shrink(src: &Bgra, w: usize, h: usize) -> Rgb {
     }
 }
 
+/// Shrink an RGB image to `w` x `h` (never larger) by area average.
+pub fn shrink_rgb(src: &Rgb, w: usize, h: usize) -> Rgb {
+    let bgra: Vec<u8> = src
+        .data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], 255])
+        .collect();
+    shrink(
+        &Bgra {
+            data: &bgra,
+            width: src.width,
+            height: src.height,
+            stride: src.width * 4,
+        },
+        w,
+        h,
+    )
+}
+
 /// JPEG bytes of an RGB image.
 pub fn jpeg(img: &Rgb, quality: u8) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();

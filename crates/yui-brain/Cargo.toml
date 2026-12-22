@@ -11,6 +11,9 @@ publish.workspace = true
 yui-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Yui's memory (design 8.7): one SQLite file, built in.
+rusqlite = "0.44"
+sha2 = "0.11"
 
 # HTTPS through Windows' own TLS (SChannel): nothing to build. Elsewhere
 # the client compiles without TLS (only the pure parts are used there).
@@ -21,3 +24,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "3.6", default-features = false }
+
+[features]
+# SQLite compiled in (the default). Off only to type-check for Windows
+# from another OS: `SQLITE3_LIB_DIR=. cargo check --no-default-features`.
+default = ["sqlite-bundled"]
+sqlite-bundled = ["rusqlite/bundled"]

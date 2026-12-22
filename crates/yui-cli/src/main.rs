@@ -14,6 +14,8 @@ use std::process::ExitCode;
 mod ask;
 #[cfg(windows)]
 mod listen;
+#[cfg(windows)]
+mod live;
 
 const HELP: &str = "\
 yui: tay, não và mắt của Yui (giai đoạn 3)
@@ -26,6 +28,7 @@ Cách dùng:
   yui check <file>     chỉ kiểm tra cú pháp file lệnh (chạy được trên mọi hệ điều hành)
   yui pos              in vị trí chuột hiện tại
   yui shot [file.jpg]  chụp màn hình có cửa sổ đích như ảnh gửi cho model (mặc định yui-shot.jpg)
+  yui live             nói chuyện với Yui (Live): Yui nghe, xem màn hình và làm (--bar cho thanh lệnh)
   yui listen [f.wav]   thử micro: nói một câu, Yui in ra chữ nghe được (--keep để nghe tiếp)
 
 Tùy chọn:
@@ -168,8 +171,10 @@ fn main() -> ExitCode {
         },
         #[cfg(windows)]
         "listen" => listen::main(&args),
+        #[cfg(windows)]
+        "live" => live::main(&args),
         #[cfg(not(windows))]
-        "listen" => platform::main(&args),
+        "listen" | "live" => platform::main(&args),
         "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),
         other => {
             eprintln!("không biết lệnh \"{other}\"\n\n{HELP}");
@@ -248,6 +253,7 @@ pub(crate) mod platform {
             speed,
             verify: !args.no_verify,
             native_frame: args.native,
+            table: true,
         })
     }
 

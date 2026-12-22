@@ -119,6 +119,8 @@ pub enum Command {
     },
     /// Remove every drawn shape.
     Clear,
+    /// Erase by sweeping, lasso, copy, cut, paste (design 7.3).
+    Edit(draw::Edit),
 }
 
 impl Command {
@@ -142,6 +144,13 @@ impl Command {
             Command::Draw(s) => s.verb(),
             Command::Erase { .. } => "erase",
             Command::Clear => "clear",
+            Command::Edit(e) => match e {
+                draw::Edit::Sweep(_) => "eraser",
+                draw::Edit::Select(_) => "select",
+                draw::Edit::Copy => "copy",
+                draw::Edit::Cut => "cut",
+                draw::Edit::Paste { .. } => "paste",
+            },
         }
     }
 
@@ -160,6 +169,7 @@ impl Command {
                 | Command::Draw(_)
                 | Command::Erase { .. }
                 | Command::Clear
+                | Command::Edit(_)
         )
     }
 
@@ -167,7 +177,7 @@ impl Command {
     pub fn is_overlay(&self) -> bool {
         matches!(
             self,
-            Command::Point { .. } | Command::Draw(_) | Command::Erase { .. } | Command::Clear
+            Command::Point { .. } | Command::Draw(_) | Command::Erase { .. } | Command::Clear | Command::Edit(_)
         )
     }
 }
@@ -224,6 +234,7 @@ impl fmt::Display for Command {
             Command::Draw(s) => write!(f, "{s}"),
             Command::Erase { id } => write!(f, "erase @{id}"),
             Command::Clear => write!(f, "clear"),
+            Command::Edit(e) => write!(f, "{e}"),
         }
     }
 }
@@ -429,6 +440,18 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             Command::Erase { id }
         }
         "clear" => Command::Clear,
+        v if draw::EDIT_VERBS.contains(&v) => {
+            // Numbers only; "X,Y" splits like in drawing.
+            let mut nums: Vec<String> = Vec::new();
+            for t in args {
+                match t {
+                    Tok::Word(w) => nums.extend(w.split(',').filter(|p| !p.is_empty()).map(String::from)),
+                    Tok::Str(_) => return Err(format!("{v}: không nhận chữ")),
+                }
+            }
+            let refs: Vec<&str> = nums.iter().map(String::as_str).collect();
+            return draw::parse_edit(v, &refs).map(Command::Edit);
+        }
         _ => return Err(format!("không biết lệnh \"{verb}\"")),
     };
     if let Some(extra) = a.peek() {

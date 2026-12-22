@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The bar window: events and window basics only.",
-  "windows": ["bar"],
-  "permissions": ["core:default"]
+  "description": "Yui's windows (bar, flow log, drawing board, settings): events and window basics only.",
+  "windows": [
+    "bar",
+    "log",
+    "board",
+    "settings"
+  ],
+  "permissions": [
+    "core:default"
+  ]
 }

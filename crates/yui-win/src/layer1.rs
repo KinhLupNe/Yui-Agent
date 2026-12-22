@@ -92,7 +92,8 @@ pub fn add(shape: Shape) -> Result<u32, String> {
                 at: draw::Anchor::Element(n),
                 ..
             }
-            | Shape::Step { on: Some(n), .. } => Some(n),
+            | Shape::Step { on: Some(n), .. }
+            | Shape::Oval { on: n, .. } => Some(n),
             _ => None,
         };
         if let Some(n) = on
@@ -106,6 +107,11 @@ pub fn add(shape: Shape) -> Result<u32, String> {
         l.version += 1;
         Ok(id)
     })
+}
+
+/// Shapes fade by themselves this long after they appear (None: they stay).
+pub fn set_draw_ttl(ms: Option<f64>) {
+    with(|l| l.scene.draw_ttl_ms = ms);
 }
 
 pub fn erase(id: u32) -> Result<(), String> {
@@ -128,6 +134,27 @@ pub fn say(text: &str) {
 /// Whether only captions are on screen (or nothing).
 pub fn only_captions() -> bool {
     with(|l| l.scene.only_captions())
+}
+
+/// Erase by sweeping, lasso, copy, cut or paste; what changed.
+pub fn edit(e: &draw::Edit) -> Result<String, String> {
+    start();
+    with(|l| {
+        let r = l.scene.edit(e, now_ms())?;
+        l.version += 1;
+        Ok(r)
+    })
+}
+
+/// Move the shapes drawn around `(x, y)` by `(dx, dy)`; how many moved.
+pub fn shift_at(x: f64, y: f64, dx: i32, dy: i32) -> usize {
+    with(|l| {
+        let n = l.scene.shift_at(x, y, dx, dy);
+        if n > 0 {
+            l.version += 1;
+        }
+        n
+    })
 }
 
 pub fn clear() {

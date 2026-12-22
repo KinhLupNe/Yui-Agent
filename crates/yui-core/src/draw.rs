@@ -12,6 +12,16 @@
 //! erase @id | clear                         remove one shape, or all
 //! ```
 //!
+//! The extended group (design 7.3, phase 6):
+//!
+//! ```text
+//! marker X Y DX DY ...                      a highlighter stroke (wide, see-through)
+//! pin X Y "chữ"                             a quick label tied to a point
+//! eraser X Y DX DY ...                      erase what the swept path touches
+//! select X Y DX DY ...                      lasso: pick what lies inside the loop
+//! copy | cut | paste X Y                    copy or cut the picked shapes, paste at X Y
+//! ```
+//!
 //! Every shape takes an optional colour last: accent, red, green, blue,
 //! yellow, white or `#RRGGBB`. Units are pixels of the image the model saw,
 //! like click targets; the conversion to physical pixels happens only when
@@ -37,6 +47,12 @@ pub const MAX_PEN_POINTS: usize = 400;
 
 /// Stroke width at 100% scale, in physical pixels (design 7.2).
 const STROKE: f64 = 3.0;
+/// A highlighter stroke's width at 100% scale (image pixels).
+const MARKER_WIDTH: f64 = 16.0;
+/// How see-through a highlighter is.
+const MARKER_ALPHA: f32 = 0.38;
+/// How near (image pixels) a sweep must pass to erase a shape.
+pub const SWEEP_TOL: f64 = 8.0;
 
 /// Text sizes (design UI 2.2), in points at 100 % scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,6 +161,12 @@ pub enum Shape {
         r: i32,
         color: Option<String>,
     },
+    /// `circle #N`: a hand-drawn oval around the element, following it.
+    Oval {
+        on: u32,
+        label: Option<String>,
+        color: Option<String>,
+    },
     Line {
         x1: i32,
         y1: i32,
@@ -208,13 +230,161 @@ pub enum Shape {
     },
     /// What Yui says, as a caption at the bottom of the screen, typed out.
     Caption { text: String },
+    /// A highlighter stroke: wide and see-through, yellow unless told.
+    Marker {
+        x: i32,
+        y: i32,
+        steps: Vec<(i32, i32)>,
+        color: Option<String>,
+    },
+    /// A quick label tied to a point: a dot on the point, the text beside it.
+    Pin {
+        x: i32,
+        y: i32,
+        text: String,
+        color: Option<String>,
+    },
+}
+
+/// Editing what is drawn (design 7.3): erase by sweeping, pick with a
+/// lasso, copy, cut and paste.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// Erase every shape the path passes over.
+    Sweep(Vec<(i32, i32)>),
+    /// Pick every shape inside the closed loop.
+    Select(Vec<(i32, i32)>),
+    Copy,
+    Cut,
+    /// Paste what was copied so its box's top-left corner lands on X Y.
+    Paste {
+        x: i32,
+        y: i32,
+    },
+}
+
+impl fmt::Display for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = |f: &mut fmt::Formatter<'_>, verb: &str, pts: &[(i32, i32)]| -> fmt::Result {
+            write!(f, "{verb}")?;
+            for (i, (x, y)) in pts.iter().enumerate() {
+                if i == 0 {
+                    write!(f, " {x} {y}")?;
+                } else {
+                    let (px, py) = pts[i - 1];
+                    write!(f, " {} {}", x - px, y - py)?;
+                }
+            }
+            Ok(())
+        };
+        match self {
+            Edit::Sweep(p) => path(f, "eraser", p),
+            Edit::Select(p) => path(f, "select", p),
+            Edit::Copy => write!(f, "copy"),
+            Edit::Cut => write!(f, "cut"),
+            Edit::Paste { x, y } => write!(f, "paste {x} {y}"),
+        }
+    }
+}
+
+impl Edit {
+    /// The same edit in other coordinates (see [`Shape::mapped`]).
+    pub fn mapped(&self, f: &dyn Fn(f64, f64) -> (f64, f64)) -> Edit {
+        let p = |(x, y): (i32, i32)| {
+            let (a, b) = f(x as f64, y as f64);
+            (a.round() as i32, b.round() as i32)
+        };
+        match self {
+            Edit::Sweep(v) => Edit::Sweep(v.iter().copied().map(p).collect()),
+            Edit::Select(v) => Edit::Select(v.iter().copied().map(p).collect()),
+            Edit::Paste { x, y } => {
+                let (x, y) = p((*x, *y));
+                Edit::Paste { x, y }
+            }
+            e => e.clone(),
+        }
+    }
+}
+
+/// Verbs that edit what is drawn.
+pub const EDIT_VERBS: [&str; 5] = ["eraser", "select", "copy", "cut", "paste"];
+
+/// `X Y DX DY ...` as absolute points.
+fn walk(x: i32, y: i32, steps: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut pts = vec![(x, y)];
+    for (dx, dy) in steps {
+        let (lx, ly) = *pts.last().unwrap_or(&(x, y));
+        pts.push((lx + dx, ly + dy));
+    }
+    pts
+}
+
+/// Parse an edit: `eraser`/`select` take X Y then DX DY pairs, `paste`
+/// takes X Y, `copy` and `cut` take nothing.
+pub fn parse_edit(verb: &str, nums: &[&str]) -> Result<Edit, String> {
+    let v: Vec<i32> = nums.iter().map(|n| coord(n, verb)).collect::<Result<_, _>>()?;
+    match verb {
+        "eraser" | "select" => {
+            let least = if verb == "select" { 8 } else { 4 };
+            if v.len() < least || !v.len().is_multiple_of(2) {
+                return Err(if verb == "select" {
+                    "select: cần X Y rồi ít nhất 3 cặp DX DY (một vòng khép kín)".into()
+                } else {
+                    "eraser: cần X Y rồi từng cặp DX DY".into()
+                });
+            }
+            if v.len() / 2 > MAX_PEN_POINTS {
+                return Err(format!("{verb}: quá {MAX_PEN_POINTS} điểm"));
+            }
+            let steps: Vec<(i32, i32)> = v[2..].chunks(2).map(|c| (c[0], c[1])).collect();
+            let pts = walk(v[0], v[1], &steps);
+            Ok(if verb == "select" {
+                Edit::Select(pts)
+            } else {
+                Edit::Sweep(pts)
+            })
+        }
+        "paste" => match v.as_slice() {
+            [x, y] => Ok(Edit::Paste { x: *x, y: *y }),
+            _ => Err("paste: cần X Y".into()),
+        },
+        "copy" | "cut" if v.is_empty() => Ok(if verb == "copy" { Edit::Copy } else { Edit::Cut }),
+        "copy" | "cut" => Err(format!("{verb}: không nhận số; chọn trước bằng select")),
+        _ => Err(format!("không biết lệnh sửa \"{verb}\"")),
+    }
+}
+
+fn dist_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = (vx * vx + vy * vy).max(1e-9);
+    let t = (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / len2).clamp(0.0, 1.0);
+    ((a.0 + vx * t - p.0).powi(2) + (a.1 + vy * t - p.1).powi(2)).sqrt()
+}
+
+fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let o = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
+    (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+}
+
+/// Whether point `p` is inside the closed polygon (even-odd rule).
+fn inside(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    let mut on = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            on = !on;
+        }
+    }
+    on
 }
 
 impl Shape {
     pub fn verb(&self) -> &'static str {
         match self {
             Shape::Box { .. } => "box",
-            Shape::Circle { .. } => "circle",
+            Shape::Circle { .. } | Shape::Oval { .. } => "circle",
             Shape::Line { .. } => "line",
             Shape::Arrow { .. } => "arrow",
             Shape::Step { .. } => "step",
@@ -224,26 +394,198 @@ impl Shape {
             Shape::Text { .. } => "text",
             Shape::Platter { .. } => "platter",
             Shape::Caption { .. } => "caption",
+            Shape::Marker { .. } => "marker",
+            Shape::Pin { .. } => "pin",
         }
+    }
+
+    /// The points the shape is drawn through, in image pixels (None for a
+    /// shape tied to an element or a caption: they have no fixed place).
+    pub fn outline(&self) -> Option<Vec<(f64, f64)>> {
+        let f = |v: Vec<(i32, i32)>| v.into_iter().map(|(x, y)| (x as f64, y as f64)).collect();
+        Some(match self {
+            Shape::Box {
+                at: Anchor::Rect { x, y, w, h },
+                ..
+            } => f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)]),
+            Shape::Circle { x, y, r, .. } => (0..=24)
+                .map(|i| {
+                    let a = i as f64 / 24.0 * std::f64::consts::TAU;
+                    (*x as f64 + *r as f64 * a.cos(), *y as f64 + *r as f64 * a.sin())
+                })
+                .collect(),
+            Shape::Line { x1, y1, x2, y2, .. } | Shape::Arrow { x1, y1, x2, y2, .. } => f(vec![(*x1, *y1), (*x2, *y2)]),
+            Shape::Platter { x1, y1, x2, y2, .. } => {
+                f(vec![(*x1, *y1), (*x2, *y1), (*x2, *y2), (*x1, *y2), (*x1, *y1)])
+            }
+            Shape::Pen { x, y, steps, .. } | Shape::Marker { x, y, steps, .. } => f(walk(*x, *y, steps)),
+            Shape::Step { on: None, x, y, .. } | Shape::Pin { x, y, .. } => f(vec![(*x, *y)]),
+            Shape::Label { x, y, text, .. } => {
+                let w = (text.chars().count() as i32 * 8).max(16);
+                f(vec![(*x, *y), (x + w, *y), (x + w, y + 22), (*x, y + 22), (*x, *y)])
+            }
+            Shape::Card { x, y, w, text, .. } | Shape::Text { x, y, w, text, .. } => {
+                let w = w.unwrap_or((text.chars().count() as i32 * 9).max(40));
+                f(vec![(*x, *y), (x + w, *y), (x + w, y + 40), (*x, y + 40), (*x, *y)])
+            }
+            Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
+        })
+    }
+
+    /// The same shape moved by (dx, dy) image pixels; None for one that
+    /// cannot move (tied to an element, or a caption).
+    pub fn moved(&self, dx: i32, dy: i32) -> Option<Shape> {
+        let mut s = self.clone();
+        match &mut s {
+            Shape::Box {
+                at: Anchor::Rect { x, y, .. },
+                ..
+            }
+            | Shape::Circle { x, y, .. }
+            | Shape::Step { on: None, x, y, .. }
+            | Shape::Label { x, y, .. }
+            | Shape::Card { x, y, .. }
+            | Shape::Text { x, y, .. }
+            | Shape::Pen { x, y, .. }
+            | Shape::Marker { x, y, .. }
+            | Shape::Pin { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Shape::Line { x1, y1, x2, y2, .. }
+            | Shape::Arrow { x1, y1, x2, y2, .. }
+            | Shape::Platter { x1, y1, x2, y2, .. } => {
+                *x1 += dx;
+                *y1 += dy;
+                *x2 += dx;
+                *y2 += dy;
+            }
+            Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
+        }
+        Some(s)
+    }
+
+    /// Whether a sweep along `path` touches the shape (within `tol` px).
+    pub fn swept_by(&self, path: &[(f64, f64)], tol: f64) -> bool {
+        let Some(pts) = self.outline() else { return false };
+        let segs: Vec<((f64, f64), (f64, f64))> = if pts.len() == 1 {
+            vec![(pts[0], pts[0])]
+        } else {
+            pts.windows(2).map(|w| (w[0], w[1])).collect()
+        };
+        let reach = tol
+            + if let Shape::Marker { .. } = self {
+                MARKER_WIDTH / 2.0
+            } else {
+                0.0
+            };
+        let path_segs: Vec<((f64, f64), (f64, f64))> = if path.len() == 1 {
+            vec![(path[0], path[0])]
+        } else {
+            path.windows(2).map(|w| (w[0], w[1])).collect()
+        };
+        path_segs.iter().any(|&(a, b)| {
+            segs.iter().any(|&(c, d)| {
+                segments_cross(a, b, c, d)
+                    || dist_to_segment(a, c, d) <= reach
+                    || dist_to_segment(b, c, d) <= reach
+                    || dist_to_segment(c, a, b) <= reach
+                    || dist_to_segment(d, a, b) <= reach
+            })
+        })
+    }
+
+    /// Whether the shape lies inside the loop (most of its points do).
+    pub fn inside(&self, poly: &[(f64, f64)]) -> bool {
+        let Some(pts) = self.outline() else { return false };
+        let n = pts.iter().filter(|p| inside(**p, poly)).count();
+        n * 2 > pts.len()
+    }
+
+    /// The same shape in other coordinates: places go through `f`, lengths
+    /// (radius, width, pen steps) are multiplied by `k`. None for a shape
+    /// tied to an element or a caption.
+    pub fn mapped(&self, f: &dyn Fn(f64, f64) -> (f64, f64), k: f64) -> Option<Shape> {
+        let p = |x: &mut i32, y: &mut i32| {
+            let (a, b) = f(*x as f64, *y as f64);
+            *x = a.round() as i32;
+            *y = b.round() as i32;
+        };
+        let l = |v: &mut i32| *v = (*v as f64 * k).round() as i32;
+        let mut s = self.clone();
+        match &mut s {
+            Shape::Box {
+                at: Anchor::Rect { x, y, w, h },
+                ..
+            } => {
+                p(x, y);
+                l(w);
+                l(h);
+            }
+            Shape::Circle { x, y, r, .. } => {
+                p(x, y);
+                l(r);
+            }
+            Shape::Line { x1, y1, x2, y2, .. }
+            | Shape::Arrow { x1, y1, x2, y2, .. }
+            | Shape::Platter { x1, y1, x2, y2, .. } => {
+                p(x1, y1);
+                p(x2, y2);
+            }
+            Shape::Step { on: None, x, y, .. } | Shape::Label { x, y, .. } | Shape::Pin { x, y, .. } => p(x, y),
+            Shape::Card { x, y, w, .. } | Shape::Text { x, y, w, .. } => {
+                p(x, y);
+                if let Some(w) = w {
+                    l(w);
+                }
+            }
+            Shape::Pen { x, y, steps, .. } | Shape::Marker { x, y, steps, .. } => {
+                p(x, y);
+                for (dx, dy) in steps.iter_mut() {
+                    l(dx);
+                    l(dy);
+                }
+            }
+            Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
+        }
+        Some(s)
+    }
+
+    /// The smallest box around the shape: (x0, y0, x1, y1).
+    pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let pts = self.outline()?;
+        let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for (x, y) in pts {
+            b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+        }
+        Some(b)
     }
 
     fn color_name(&self) -> Option<&str> {
         match self {
             Shape::Box { color, .. }
             | Shape::Circle { color, .. }
+            | Shape::Oval { color, .. }
             | Shape::Line { color, .. }
             | Shape::Arrow { color, .. }
             | Shape::Step { color, .. }
             | Shape::Label { color, .. }
             | Shape::Pen { color, .. }
             | Shape::Text { color, .. }
+            | Shape::Marker { color, .. }
+            | Shape::Pin { color, .. }
             | Shape::Platter { color, .. } => color.as_deref(),
             Shape::Card { .. } | Shape::Caption { .. } => None,
         }
     }
 
     pub fn color(&self) -> Rgba {
-        self.color_name().and_then(parse_color).unwrap_or(crate::art::ACCENT)
+        let default = if let Shape::Marker { .. } = self {
+            crate::art::AMBER
+        } else {
+            crate::art::ACCENT
+        };
+        self.color_name().and_then(parse_color).unwrap_or(default)
     }
 }
 
@@ -260,6 +602,7 @@ impl fmt::Display for Shape {
                 Anchor::Rect { x, y, w, h } => write!(f, "box {x} {y} {w} {h}{}", opt(label)),
             },
             Shape::Circle { x, y, r, .. } => write!(f, "circle {x} {y} {r}"),
+            Shape::Oval { on, label, .. } => write!(f, "circle #{on}{}", opt(label)),
             Shape::Line { x1, y1, x2, y2, .. } => write!(f, "line {x1} {y1} {x2} {y2}"),
             Shape::Arrow {
                 x1, y1, x2, y2, label, ..
@@ -281,13 +624,14 @@ impl fmt::Display for Shape {
             },
             Shape::Platter { x1, y1, x2, y2, .. } => write!(f, "platter {x1} {y1} {x2} {y2}"),
             Shape::Caption { text } => write!(f, "say {}", quote(text)),
-            Shape::Pen { x, y, steps, .. } => {
-                write!(f, "pen {x} {y}")?;
+            Shape::Pen { x, y, steps, .. } | Shape::Marker { x, y, steps, .. } => {
+                write!(f, "{} {x} {y}", self.verb())?;
                 for (dx, dy) in steps {
                     write!(f, " {dx} {dy}")?;
                 }
                 Ok(())
             }
+            Shape::Pin { x, y, text, .. } => write!(f, "pin {x} {y} {}", quote(text)),
         }?;
         if let Some(c) = self.color_name() {
             write!(f, " {c}")?;
@@ -468,7 +812,15 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 color,
             }
         }
-        _ if element.is_some() => return Err(format!("{verb}: chỉ box và step nhận #N")),
+        "circle" if element.is_some() => {
+            need(0)?;
+            Shape::Oval {
+                on: element.unwrap_or(1),
+                label,
+                color,
+            }
+        }
+        _ if element.is_some() => return Err(format!("{verb}: chỉ box, circle và step nhận #N")),
         "circle" => {
             no_label(&label)?;
             let v = need(3)?;
@@ -581,19 +933,32 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
                 color,
             }
         }
-        "pen" => {
+        "pen" | "marker" => {
             no_label(&label)?;
             if nums.len() < 4 || !nums.len().is_multiple_of(2) {
-                return Err("pen: cần X Y rồi từng cặp DX DY".into());
+                return Err(format!("{verb}: cần X Y rồi từng cặp DX DY"));
             }
             if nums.len() / 2 > MAX_PEN_POINTS {
-                return Err(format!("pen: quá {MAX_PEN_POINTS} điểm"));
+                return Err(format!("{verb}: quá {MAX_PEN_POINTS} điểm"));
             }
-            let v: Vec<i32> = nums.iter().map(|v| coord(v, "pen")).collect::<Result<_, _>>()?;
-            Shape::Pen {
+            let v: Vec<i32> = nums.iter().map(|v| coord(v, verb)).collect::<Result<_, _>>()?;
+            let (x, y) = (v[0], v[1]);
+            let steps = v[2..].chunks(2).map(|c| (c[0], c[1])).collect();
+            if verb == "pen" {
+                Shape::Pen { x, y, steps, color }
+            } else {
+                Shape::Marker { x, y, steps, color }
+            }
+        }
+        "pin" => {
+            let v = need(2)?;
+            let Some(t) = label else {
+                return Err("pin: thiếu chữ trong ngoặc kép".into());
+            };
+            Shape::Pin {
                 x: v[0],
                 y: v[1],
-                steps: v[2..].chunks(2).map(|c| (c[0], c[1])).collect(),
+                text: t,
                 color,
             }
         }
@@ -603,8 +968,8 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
 }
 
 /// Verbs that draw.
-pub const VERBS: [&str; 10] = [
-    "box", "circle", "line", "arrow", "step", "label", "card", "pen", "text", "platter",
+pub const VERBS: [&str; 12] = [
+    "box", "circle", "line", "arrow", "step", "label", "card", "pen", "text", "platter", "marker", "pin",
 ];
 
 /// How fast a caption is typed out, characters a second.
@@ -635,6 +1000,15 @@ pub struct Placed {
 pub struct Scene {
     shapes: Vec<Placed>,
     next_id: u32,
+    /// Shapes picked by `select`.
+    picked: Vec<u32>,
+    /// What `copy` or `cut` took.
+    clipboard: Vec<Shape>,
+    /// Most shapes at once (the screen keeps few, a board many).
+    pub limit: usize,
+    /// Shapes fade by themselves this long after they appear (Live mode);
+    /// None keeps them until erased.
+    pub draw_ttl_ms: Option<f64>,
 }
 
 impl Scene {
@@ -642,11 +1016,38 @@ impl Scene {
         Scene {
             shapes: Vec::new(),
             next_id: 1,
+            picked: Vec::new(),
+            clipboard: Vec::new(),
+            limit: MAX_SHAPES,
+            draw_ttl_ms: None,
         }
     }
 
     fn live(&self) -> impl Iterator<Item = &Placed> {
         self.shapes.iter().filter(|p| p.dying_ms.is_none())
+    }
+
+    /// Move every shape drawn around `(x, y)` by `(dx, dy)`, keeping its id
+    /// and fade: the thing it marks moved (a taskbar that re-centred).
+    /// How many moved.
+    pub fn shift_at(&mut self, x: f64, y: f64, dx: i32, dy: i32) -> usize {
+        let mut n = 0;
+        for p in self.shapes.iter_mut().filter(|p| p.dying_ms.is_none()) {
+            if matches!(p.shape, Shape::Caption { .. }) {
+                continue;
+            }
+            let Some((x0, y0, x1, y1)) = p.shape.bounds() else {
+                continue;
+            };
+            if x < x0 || x > x1 || y < y0 || y > y1 {
+                continue;
+            }
+            if let Some(m) = p.shape.moved(dx, dy) {
+                p.shape = m;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Add a shape; its id (`@id`), or `draw_limit`.
@@ -655,10 +1056,11 @@ impl Scene {
             .live()
             .filter(|p| !matches!(p.shape, Shape::Caption { .. }))
             .count()
-            >= MAX_SHAPES
+            >= self.limit.max(1)
         {
             return Err(format!(
-                "draw_limit: đã có {MAX_SHAPES} hình, xoá bớt (erase @id hoặc clear)"
+                "draw_limit: đã có {} hình, xoá bớt (erase @id hoặc clear)",
+                self.limit
             ));
         }
         let id = self.next_id.max(1);
@@ -668,7 +1070,7 @@ impl Scene {
             shape,
             born_ms: now_ms,
             dying_ms: None,
-            ttl_ms: None,
+            ttl_ms: self.draw_ttl_ms,
         });
         Ok(id)
     }
@@ -725,6 +1127,78 @@ impl Scene {
                 Ok(())
             }
             None => Err(format!("không có hình @{id}")),
+        }
+    }
+
+    /// Apply an edit; a line for the model saying what changed.
+    pub fn edit(&mut self, e: &Edit, now_ms: f64) -> Result<String, String> {
+        let pts = |p: &[(i32, i32)]| p.iter().map(|(x, y)| (*x as f64, *y as f64)).collect::<Vec<_>>();
+        let ids = |v: &[u32]| v.iter().map(|i| format!("@{i}")).collect::<Vec<_>>().join(" ");
+        match e {
+            Edit::Sweep(p) => {
+                let path = pts(p);
+                let hit: Vec<u32> = self
+                    .live()
+                    .filter(|s| s.shape.swept_by(&path, SWEEP_TOL))
+                    .map(|s| s.id)
+                    .collect();
+                for id in &hit {
+                    let _ = self.erase(*id, now_ms);
+                }
+                Ok(if hit.is_empty() {
+                    "tẩy: đường quét không chạm hình nào".into()
+                } else {
+                    format!("đã tẩy {}", ids(&hit))
+                })
+            }
+            Edit::Select(p) => {
+                let poly = pts(p);
+                self.picked = self.live().filter(|s| s.shape.inside(&poly)).map(|s| s.id).collect();
+                Ok(if self.picked.is_empty() {
+                    "chọn: trong vòng không có hình nào".into()
+                } else {
+                    format!("đã chọn {}", ids(&self.picked))
+                })
+            }
+            Edit::Copy | Edit::Cut => {
+                if self.picked.is_empty() {
+                    return Err(format!("{e}: chưa chọn hình nào (dùng select trước)"));
+                }
+                let picked = self.picked.clone();
+                self.clipboard = self
+                    .live()
+                    .filter(|s| picked.contains(&s.id))
+                    .map(|s| s.shape.clone())
+                    .collect();
+                if matches!(e, Edit::Cut) {
+                    for id in &picked {
+                        let _ = self.erase(*id, now_ms);
+                    }
+                    self.picked.clear();
+                    return Ok(format!("đã cắt {}", ids(&picked)));
+                }
+                Ok(format!("đã chép {}", ids(&picked)))
+            }
+            Edit::Paste { x, y } => {
+                if self.clipboard.is_empty() {
+                    return Err("paste: chưa chép/cắt gì".into());
+                }
+                let (mut x0, mut y0) = (f64::MAX, f64::MAX);
+                for s in &self.clipboard {
+                    if let Some(b) = s.bounds() {
+                        x0 = x0.min(b.0);
+                        y0 = y0.min(b.1);
+                    }
+                }
+                let (dx, dy) = (*x - x0.round() as i32, *y - y0.round() as i32);
+                let mut made = Vec::new();
+                for s in self.clipboard.clone() {
+                    if let Some(m) = s.moved(dx, dy) {
+                        made.push(self.add(m, now_ms)?);
+                    }
+                }
+                Ok(format!("đã dán thành {}", ids(&made)))
+            }
         }
     }
 
@@ -935,6 +1409,23 @@ pub fn segment(c: &mut Canvas, a: (f64, f64), b: (f64, f64), width: f64, col: Rg
     });
 }
 
+/// The points of a hand-drawn oval: it starts up-left, goes once round a
+/// little unevenly and overshoots its start, like a pen circling a word.
+pub fn oval(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<(f64, f64)> {
+    let n = 72;
+    let start = -2.0_f64;
+    let turn = std::f64::consts::TAU * 1.08;
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let a = start + turn * t;
+            // Slightly wider at the end of the loop, so the ends do not meet.
+            let k = 1.0 + 0.06 * t + 0.015 * (3.0 * a).sin();
+            (cx + rx * k * a.cos(), cy + ry * k * a.sin())
+        })
+        .collect()
+}
+
 /// A polyline drawn as one stroke: each pixel takes its strongest coverage
 /// once, so joints are not darker than the rest.
 fn polyline(c: &mut Canvas, pts: &[(f64, f64)], width: f64, col: Rgba) {
@@ -1055,7 +1546,35 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
         }
         Shape::Circle { x, y, r, .. } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
-            c.ring(cx, cy, *r as f64 * s.zoom(), width, col);
+            let r = *r as f64 * s.zoom();
+            // A white halo under the ink keeps it readable on any background.
+            c.ring(
+                cx,
+                cy,
+                r,
+                width * 1.4 + 3.0 * k,
+                crate::art::WHITE.with_alpha(alpha * 0.55),
+            );
+            c.ring(cx, cy, r, width * 1.4, col);
+        }
+        Shape::Oval { on, label, .. } => {
+            let Some((x, y, w, h)) = s.element(*on) else { return };
+            let pts = oval(
+                x + w / 2.0,
+                y + h / 2.0,
+                w / 2.0 + (10.0 * k).max(w * 0.12),
+                h / 2.0 + (8.0 * k).max(h * 0.3),
+            );
+            polyline(
+                c,
+                &pts,
+                width * 1.4 + 3.0 * k,
+                crate::art::WHITE.with_alpha(alpha * 0.55),
+            );
+            polyline(c, &pts, width * 1.4, col);
+            if let Some(l) = label {
+                chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(shape.color()));
+            }
         }
         Shape::Line { x1, y1, x2, y2, .. } => {
             segment(
@@ -1172,13 +1691,42 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
         }
         Shape::Caption { text } => render_caption(c, s, text, usize::MAX, alpha),
         Shape::Pen { x, y, steps, .. } => {
-            let mut pts = vec![(*x as f64, *y as f64)];
-            for (dx, dy) in steps {
-                let (lx, ly) = *pts.last().unwrap_or(&(0.0, 0.0));
-                pts.push((lx + *dx as f64, ly + *dy as f64));
-            }
-            let mapped: Vec<_> = pts.iter().map(|(px, py)| s.map(*px, *py)).collect();
+            let mapped: Vec<_> = walk(*x, *y, steps)
+                .iter()
+                .map(|(px, py)| s.map(*px as f64, *py as f64))
+                .collect();
             polyline(c, &mapped, width, col);
+        }
+        Shape::Marker { x, y, steps, .. } => {
+            let mapped: Vec<_> = walk(*x, *y, steps)
+                .iter()
+                .map(|(px, py)| s.map(*px as f64, *py as f64))
+                .collect();
+            // One pass over the whole stroke: where it crosses itself it is
+            // no darker, like real highlighter ink.
+            polyline(
+                c,
+                &mapped,
+                MARKER_WIDTH * s.zoom(),
+                shape.color().with_alpha(MARKER_ALPHA * alpha),
+            );
+        }
+        Shape::Pin { x, y, text, .. } => {
+            let (cx, cy) = s.map(*x as f64, *y as f64);
+            let r = 5.0 * k;
+            c.fill_sdf(
+                (cx - r - 3.0, cy - r - 3.0, cx + r + 3.0, cy + r + 3.0),
+                crate::art::WHITE.with_alpha(alpha),
+                |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r - 1.5 * k,
+            );
+            c.fill_sdf(
+                (cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0),
+                col,
+                |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r,
+            );
+            let (lx, ly) = (cx + 18.0 * k, cy - 22.0 * k);
+            segment(c, (cx, cy), (lx, ly + 10.0 * k), 2.0 * k, col);
+            chip(c, s, text, lx, ly, alpha, Some(shape.color()));
         }
     }
 }
@@ -1472,7 +2020,8 @@ mod tests {
         assert!(bad("label", "1 2").contains("thiếu chữ"));
         assert!(bad("arrow", "5 5 5 5").contains("trùng"));
         assert!(bad("line", "1 2 3 4 magenta").contains("không hiểu"));
-        assert!(bad("circle", "#2").contains("chỉ box"));
+        assert!(matches!(ok("circle", "#2 \"đây\""), Shape::Oval { on: 2, .. }));
+        assert!(bad("line", "#2").contains("chỉ box"));
         assert!(bad("pen", "1 2 3").contains("cặp"));
         assert!(bad("step", "0 1 1").contains("1 tới 99"));
     }
@@ -1676,5 +2225,108 @@ mod tests {
         let mut c = Canvas::new(120, 120);
         render_shape(&mut c, &mut Test, &ok("circle", "60 60 30"), 0.0);
         assert!(c.px.iter().all(|p| *p == 0), "invisible at alpha 0");
+    }
+}
+
+#[cfg(test)]
+mod phase6 {
+    use super::*;
+
+    fn shape(line: &str) -> Shape {
+        match crate::command::parse_line(line).unwrap() {
+            crate::command::Command::Draw(s) => s,
+            other => panic!("not a shape: {other:?}"),
+        }
+    }
+
+    fn edit(line: &str) -> Edit {
+        match crate::command::parse_line(line).unwrap() {
+            crate::command::Command::Edit(e) => e,
+            other => panic!("not an edit: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ring_follows_what_it_marks() {
+        let mut sc = Scene::new();
+        let a = sc.add(shape("circle 463 1050 45"), 0.0).unwrap();
+        let b = sc.add(shape("circle 100 100 20"), 0.0).unwrap();
+        assert_eq!(sc.shift_at(463.0, 1050.0, -21, 0), 1);
+        let d = sc.describe();
+        assert!(d.contains(&format!("@{a} circle 442 1050 45")), "{d:?}");
+        assert!(d.contains(&format!("@{b} circle 100 100 20")), "{d:?}");
+    }
+
+    #[test]
+    fn marker_and_pin_parse_and_print_back() {
+        let m = shape("marker 10 20 30 0 30 0");
+        assert!(matches!(m, Shape::Marker { ref steps, .. } if steps.len() == 2));
+        assert_eq!(m.to_string(), "marker 10 20 30 0 30 0");
+        assert_eq!(m.color(), crate::art::AMBER);
+        let p = shape("pin 5 6 \"ở đây\" red");
+        assert_eq!(p.to_string(), "pin 5 6 \"ở đây\" red");
+        assert!(crate::command::parse_line("pin 5 6").is_err());
+    }
+
+    #[test]
+    fn edits_parse() {
+        assert_eq!(edit("eraser 0 0 10 0"), Edit::Sweep(vec![(0, 0), (10, 0)]));
+        assert_eq!(edit("paste 3,4"), Edit::Paste { x: 3, y: 4 });
+        assert_eq!(edit("copy"), Edit::Copy);
+        assert!(crate::command::parse_line("select 0 0 10 0").is_err());
+        assert!(crate::command::parse_line("copy 1").is_err());
+        assert_eq!(
+            edit("select 0 0 10 0 0 10 -10 0").to_string(),
+            "select 0 0 10 0 0 10 -10 0"
+        );
+    }
+
+    #[test]
+    fn sweep_erases_only_what_it_touches() {
+        let mut sc = Scene::new();
+        let a = sc.add(shape("pen 0 0 100 0"), 0.0).unwrap();
+        let b = sc.add(shape("pen 0 100 100 0"), 0.0).unwrap();
+        let c = sc.add(shape("circle 300 300 20"), 0.0).unwrap();
+        // A vertical sweep through the first stroke only.
+        let r = sc.edit(&Edit::Sweep(vec![(50, -20), (50, 20)]), 1.0).unwrap();
+        assert_eq!(r, format!("đã tẩy @{a}"));
+        let live: Vec<u32> = sc
+            .describe()
+            .iter()
+            .map(|l| l[1..].split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(live, vec![b, c]);
+        // Passing just outside a circle's ring still counts within tolerance.
+        let r = sc.edit(&Edit::Sweep(vec![(325, 250), (325, 260)]), 2.0).unwrap();
+        assert!(r.contains("không chạm"));
+        let r = sc.edit(&Edit::Sweep(vec![(300, 250), (300, 285)]), 2.0).unwrap();
+        assert_eq!(r, format!("đã tẩy @{c}"));
+    }
+
+    #[test]
+    fn lasso_copy_paste_and_cut() {
+        let mut sc = Scene::new();
+        let a = sc.add(shape("box 10 10 20 20"), 0.0).unwrap();
+        let _b = sc.add(shape("circle 500 500 10"), 0.0).unwrap();
+        let r = sc.edit(&edit("select 0 0 100 0 0 100 -100 0"), 0.0).unwrap();
+        assert_eq!(r, format!("đã chọn @{a}"));
+        assert!(sc.edit(&Edit::Paste { x: 0, y: 0 }, 0.0).is_err());
+        sc.edit(&Edit::Copy, 0.0).unwrap();
+        let r = sc.edit(&Edit::Paste { x: 200, y: 300 }, 0.0).unwrap();
+        assert!(r.starts_with("đã dán thành @"));
+        assert!(sc.describe().iter().any(|l| l.ends_with("box 200 300 20 20")));
+        sc.edit(&edit("select 0 0 100 0 0 100 -100 0"), 0.0).unwrap();
+        let r = sc.edit(&Edit::Cut, 1.0).unwrap();
+        assert_eq!(r, format!("đã cắt @{a}"));
+        assert!(!sc.describe().iter().any(|l| l.starts_with(&format!("@{a} "))));
+    }
+
+    #[test]
+    fn element_shapes_do_not_move() {
+        assert!(shape("box #3").moved(5, 5).is_none());
+        assert_eq!(
+            shape("line 0 0 10 10").moved(1, 2).unwrap().to_string(),
+            "line 1 2 11 12"
+        );
     }
 }

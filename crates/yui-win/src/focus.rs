@@ -7,17 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
+    BringWindowToTop, EnumWindows, FindWindowW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_NULL,
+    SetForegroundWindow, ShowWindow, WM_NULL, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -52,6 +52,26 @@ pub fn foreground() -> Win {
         }
         Win::from(GetAncestor(h, GA_ROOT))
     }
+}
+
+/// The top-level window under a physical point.
+pub fn window_at(x: i32, y: i32) -> Win {
+    // SAFETY: plain queries.
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        let root = GetAncestor(h, GA_ROOT);
+        Win(if root.is_invalid() {
+            h.0 as isize
+        } else {
+            root.0 as isize
+        })
+    }
+}
+
+/// Whether the window is shown (and not minimized).
+pub fn visible(w: Win) -> bool {
+    // SAFETY: plain queries; any value is safe to pass.
+    exists(w) && unsafe { IsWindowVisible(w.hwnd()).as_bool() && !IsIconic(w.hwnd()).as_bool() }
 }
 
 /// Whether the handle still names a window.
@@ -165,6 +185,40 @@ const TERMINAL_CLASSES: [&str; 3] = [
 ];
 
 /// A window's class name.
+/// The taskbar, the tray and its overflow flyout, and menus: never a
+/// window to work on (they come to the front when the tray menu opens).
+/// The main taskbar's rectangle (physical pixels), if it is showing.
+pub fn taskbar_rect() -> Option<Rect> {
+    // SAFETY: a class name lookup; no window is touched.
+    let h = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.ok()?;
+    let w = Win::from(h);
+    if !visible(w) {
+        return None;
+    }
+    let r = window_rect(w);
+    (r.w > 0 && r.h > 0).then_some(r)
+}
+
+/// A window to look at the screen through when nothing else is open in
+/// front: the taskbar (always there).
+pub fn shell_window() -> Option<Win> {
+    // SAFETY: a class name lookup.
+    let h = unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.ok()?;
+    Some(Win::from(h))
+}
+
+pub fn is_shell_surface(w: Win) -> bool {
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Xaml_WindowedPopupClass",
+        "#32768",
+    ]
+    .contains(&class_of(w).as_str())
+}
+
 pub fn class_of(w: Win) -> String {
     let mut buf = [0u16; 128];
     // SAFETY: a buffer of known size.

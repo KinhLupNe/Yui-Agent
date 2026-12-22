@@ -192,6 +192,11 @@ mod socket {
         /// Connect and send the setup. Audio is accepted once
         /// [`LiveEvent::Ready`] has come (see [`Live::ready`]).
         pub fn connect(key: &str, model: &str, langs: &[String]) -> Result<Live, String> {
+            Self::open(key, &setup(model, langs))
+        }
+
+        /// Connect and send any setup message (the Live agent's too).
+        pub fn open(key: &str, setup_msg: &Value) -> Result<Live, String> {
             let host = "generativelanguage.googleapis.com:443";
             let addr = std::net::ToSocketAddrs::to_socket_addrs(host)
                 .map_err(|e| format!("không tìm được máy chủ: {e}"))?
@@ -218,7 +223,7 @@ mod socket {
                 let s = s.split("key=").next().unwrap_or("lỗi").to_string();
                 format!("không mở được kết nối nghe: {s}")
             })?;
-            ws.send(Message::text(setup(model, langs).to_string()))
+            ws.send(Message::text(setup_msg.to_string()))
                 .map_err(|e| format!("gửi cấu hình: {e}"))?;
             if let Some(s) = tcp(&ws) {
                 let _ = s.set_read_timeout(Some(Duration::from_millis(5)));
@@ -228,6 +233,51 @@ mod socket {
 
         pub fn ready(&self) -> bool {
             self.ready
+        }
+
+        /// Send one message as is.
+        pub fn send(&mut self, msg: String) -> Result<(), String> {
+            self.ws.send(Message::text(msg)).map_err(|e| format!("gửi: {e}"))
+        }
+
+        /// Raw server messages that have arrived (waits at most a few ms).
+        /// Err when the session is closed. Marks the session ready on
+        /// setupComplete.
+        pub fn poll_raw(&mut self, out: &mut Vec<String>) -> Result<(), String> {
+            loop {
+                let text = match self.ws.read() {
+                    Ok(Message::Text(t)) => t.as_str().to_string(),
+                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                        Ok(t) => t,
+                        Err(_) => continue,
+                    },
+                    Ok(Message::Close(f)) => {
+                        let why = f
+                            .map(|f| format!("{} {}", u16::from(f.code), f.reason))
+                            .unwrap_or_default();
+                        return Err(format!("máy chủ đóng phiên: {why}"));
+                    }
+                    Ok(_) => continue,
+                    Err(tungstenite::Error::Io(e))
+                        if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                    {
+                        return Ok(());
+                    }
+                    Err(e) => return Err(format!("phiên: {e}")),
+                };
+                if std::env::var_os("YUI_STT_DEBUG").is_some() {
+                    // Audio chunks are long and useless in a log.
+                    if text.contains("\"inlineData\"") {
+                        eprintln!("[live] (audio {} bytes)", text.len());
+                    } else {
+                        eprintln!("[live] {text}");
+                    }
+                }
+                if text.contains("\"setupComplete\"") {
+                    self.ready = true;
+                }
+                out.push(text);
+            }
         }
 
         pub fn send_audio(&mut self, samples: &[i16]) -> Result<(), String> {
