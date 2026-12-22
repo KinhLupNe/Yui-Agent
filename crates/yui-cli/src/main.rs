@@ -78,6 +78,8 @@ struct Args {
     keep: bool,
     bar: bool,
     draw: bool,
+    turns: bool,
+    no_mic: bool,
     expect: Option<String>,
 }
 
@@ -89,6 +91,8 @@ fn parse_args() -> Result<Args, String> {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} cần một giá trị"));
         match s.as_str() {
             "--draw" => a.draw = true,
+            "--turns" => a.turns = true,
+            "--no-mic" => a.no_mic = true,
             "--expect" => a.expect = Some(val("--expect")?),
             "--target" => a.target = Some(val("--target")?),
             "--hwnd" => {

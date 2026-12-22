@@ -28,7 +28,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command as Proc, ExitCode, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +38,7 @@ use yui_brain::gemini::{self, Gemini, Request};
 use yui_brain::live::{self, Live};
 use yui_brain::memory::{self, Kind, Memory};
 use yui_brain::realtime::{self, AgentEvent, Scheduling, ToolCall};
+use yui_brain::turns_wire::{Talker, Turns};
 use yui_core::aim::{self, Kind as AimKind};
 use yui_core::anchor::{self, How, Spot};
 use yui_core::board;
@@ -79,6 +80,8 @@ const FRAME_KEEPALIVE: Duration = Duration::from_secs(45);
 /// Frames sent to the model: long side in pixels, JPEG quality.
 const FRAME_LONG: usize = 768;
 const FRAME_QUALITY: u8 = 70;
+/// In turns the model gets one picture an answer: as sharp as the screen.
+const SHARP_LONG: usize = 1920;
 /// Close the session after this long with nothing going on (design 8.5).
 const IDLE_CLOSE: Duration = Duration::from_secs(180);
 /// Connection failures in a row (never once ready) before falling back to
@@ -2331,6 +2334,8 @@ enum Ctl {
     Target(isize),
     Bar(isize),
     Text(String),
+    /// Talk in turns (true) or Live (false) from now on.
+    Turns(bool),
     /// What is on the drawing board (JSON from the bar).
     BoardState(String),
 }
@@ -2356,6 +2361,7 @@ fn controls(bar: bool) -> Receiver<Ctl> {
                         Err(_) => continue,
                     },
                     "text" if !rest.trim().is_empty() => Ctl::Text(rest.trim().to_string()),
+                    "talk" => Ctl::Turns(rest.trim() == "turns"),
                     "boardstate" => Ctl::BoardState(rest.trim().to_string()),
                     _ => continue,
                 };
@@ -2429,13 +2435,14 @@ fn connect(keys: Vec<String>, first: usize, handle: Option<String>) -> Receiver<
 }
 
 struct Conn {
-    live: Live,
+    live: Talker,
 }
 
-/// The frame to send: the newest kept one, shrunk to 768 px, as JPEG.
-fn frame_jpeg(f: &Rgb, pointer: Option<(f64, f64)>) -> Option<Vec<u8>> {
+/// The frame to send: the newest kept one, shrunk to `most` pixels on the
+/// long side, as JPEG.
+fn frame_jpeg(f: &Rgb, pointer: Option<(f64, f64)>, most: usize) -> Option<Vec<u8>> {
     let long = f.width.max(f.height).max(1);
-    let k = (FRAME_LONG as f64 / long as f64).min(1.0);
+    let k = (most as f64 / long as f64).min(1.0);
     let mut small = frame::shrink_rgb(f, (f.width as f64 * k) as usize, (f.height as f64 * k) as usize);
     if let Some((x, y)) = pointer {
         hotspot(&mut small, x * k, y * k);
@@ -2567,6 +2574,11 @@ pub fn main(args: &Args) -> ExitCode {
             });
             None
         }
+        None if args.no_mic => {
+            // Typed talk only: keep the channel, hear nothing.
+            std::mem::forget(atx);
+            None
+        }
         None => Some(mic::start(
             move |s| {
                 let _ = atx.send(s.to_vec());
@@ -2599,6 +2611,9 @@ pub fn main(args: &Args) -> ExitCode {
     // milliseconds, and the loop must keep up with the microphone.
     let (etx, erx) = mpsc::channel::<(Arc<Rgb>, Option<(f64, f64)>)>();
     let (jpeg_tx, jpeg_rx) = mpsc::channel::<Vec<u8>>();
+    let mut turns = args.turns;
+    let sharp = Arc::new(AtomicBool::new(turns));
+    let sharp_frames = Arc::clone(&sharp);
     std::thread::Builder::new()
         .name("yui-frames".into())
         .spawn(move || {
@@ -2607,7 +2622,12 @@ pub fn main(args: &Args) -> ExitCode {
                 while let Ok(n) = erx.try_recv() {
                     f = n;
                 }
-                if let Some(j) = frame_jpeg(&f.0, f.1)
+                let most = if sharp_frames.load(Ordering::SeqCst) {
+                    SHARP_LONG
+                } else {
+                    FRAME_LONG
+                };
+                if let Some(j) = frame_jpeg(&f.0, f.1, most)
                     && jpeg_tx.send(j).is_err()
                 {
                     return;
@@ -2616,7 +2636,7 @@ pub fn main(args: &Args) -> ExitCode {
         })
         .ok();
 
-    out.line('M', "live");
+    out.line('M', if turns { "live turns" } else { "live" });
     if let Some(d) = std::env::var_os("LOCALAPPDATA") {
         let dir = std::path::PathBuf::from(d).join("Yui").join("logs");
         match trace::start(&dir, "live", 30) {
@@ -2789,6 +2809,34 @@ pub fn main(args: &Args) -> ExitCode {
                         let _ = jtx.send(Job::Target(h));
                     }
                 }
+                Ok(Ctl::Turns(t)) => {
+                    if t != turns {
+                        turns = t;
+                        sharp.store(t, Ordering::SeqCst);
+                        trace::note(
+                            L::Bar,
+                            L::Core,
+                            "đổi cách nói chuyện",
+                            if t { "giả live" } else { "Live" },
+                        );
+                        // The new one starts with what was said so far; what
+                        // still runs is told to it as news.
+                        if let Some(c) = conn.take() {
+                            c.live.close();
+                        }
+                        connecting = None;
+                        handle = None;
+                        conversation_start = Instant::now();
+                        checkpoint_asked = false;
+                        if let Some(b) = busy.as_mut() {
+                            b.2 = true;
+                        }
+                        drop_queue(&mut queue, &mut late);
+                        board_wait = None;
+                        last_frame_seq = 0;
+                        out.line('M', if turns { "live turns" } else { "live" });
+                    }
+                }
                 Ok(Ctl::Bar(h)) => {
                     let _ = jtx.send(Job::Bar(h));
                 }
@@ -2905,7 +2953,9 @@ pub fn main(args: &Args) -> ExitCode {
                     if let Some(old) = conn.take() {
                         old.live.close();
                     }
-                    conn = Some(Conn { live: l });
+                    conn = Some(Conn {
+                        live: Talker::Live(Box::new(l)),
+                    });
                     trace::hop(
                         L::Live,
                         L::Core,
@@ -2957,7 +3007,16 @@ pub fn main(args: &Args) -> ExitCode {
             conversation_start = Instant::now();
             checkpoint_asked = false;
         }
-        if want && conn.is_none() && connecting.is_none() && !keys.is_empty() {
+        if turns && want && conn.is_none() {
+            trace::note(L::Core, L::Live, "bắt đầu nói chuyện theo lượt (giả live)", "");
+            conn = Some(Conn {
+                live: Talker::Turns(Box::new(Turns::new(Arc::clone(&brain)))),
+            });
+            prior_user.clear();
+            ever_ready = true;
+            need_pack = true;
+        }
+        if !turns && want && conn.is_none() && connecting.is_none() && !keys.is_empty() {
             connect_at = Instant::now();
             trace::note(
                 L::Core,
@@ -3293,6 +3352,7 @@ pub fn main(args: &Args) -> ExitCode {
                     );
                     // The model sees the result of what it did at once.
                     last_frame_seq = 0;
+                    last_frame = last_frame.checked_sub(FRAME_IDLE).unwrap_or(last_frame);
                     if let (Some(j), Some(c)) = (&crop, &mut conn) {
                         trace::hop(L::Core, L::Live, "gửi ảnh soi cận cảnh", None, Some(j.len()), "");
                         let _ = c.live.send(realtime::image_turn(&result, j));
@@ -3534,7 +3594,12 @@ pub fn main(args: &Args) -> ExitCode {
                     if !heard_open {
                         continue;
                     }
-                    let text = voice::strip_said(&prior_user, &text);
+                    // In turns each sentence comes by itself already.
+                    let text = if turns {
+                        text.as_str()
+                    } else {
+                        voice::strip_said(&prior_user, &text)
+                    };
                     if text.trim().is_empty() {
                         continue;
                     }

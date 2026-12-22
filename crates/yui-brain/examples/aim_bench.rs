@@ -11,6 +11,8 @@
 //!       a picture model asked for boxes, as Yui does for what no app names
 //!       (`:1` asks one thing a call, for its real time)
 //!
+//! YUI_BENCH_TURNS=1 talks in turns ("giả live") instead of Live.
+//!
 //! TARGETS: `name<TAB>x,y,w,h` in pixels of the PPM. YUI_BENCH_PROMPT=FILE
 //! tries another system prompt (YUI_BENCH_NOTE for its screen note). Uses
 //! the keys Yui uses; prints none.
@@ -36,6 +38,7 @@ mod bench {
     use yui_brain::gemini::{Gemini, Request};
     use yui_brain::live::Live;
     use yui_brain::realtime::{self, AgentEvent, Scheduling};
+    use yui_brain::turns_wire::{Talker, Turns};
     use yui_core::command::parse_line;
     use yui_core::coords::Rect;
     use yui_core::frame::{self, Rgb};
@@ -101,7 +104,12 @@ mod bench {
     }
 
     /// A session on the first key that still has quota.
-    fn open(setup: &serde_json::Value) -> Result<Live, String> {
+    fn open(setup: &serde_json::Value) -> Result<Talker, String> {
+        if std::env::var_os("YUI_BENCH_TURNS").is_some() {
+            return Ok(Talker::Turns(Box::new(Turns::new(std::sync::Arc::new(
+                Gemini::from_env()?,
+            )))));
+        }
         let mut why = String::from("no key");
         for (i, key) in Gemini::from_env()?.keys().iter().enumerate() {
             let one = || {
@@ -117,7 +125,7 @@ mod bench {
                 Ok(live)
             };
             match one() {
-                Ok(l) => return Ok(l),
+                Ok(l) => return Ok(Talker::Live(Box::new(l))),
                 Err(e) => {
                     eprintln!("key {}: {}", i + 1, e.chars().take(60).collect::<String>());
                     why = e;
@@ -213,7 +221,8 @@ mod bench {
     }
 
     /// Requests as a user says them: does the model name what it means?
-    fn say(live: &mut Live, jpeg: &[u8], note: &str, file: &str) -> Result<(), String> {
+    fn say(live: &mut Talker, jpeg: &[u8], note: &str, file: &str) -> Result<(), String> {
+        let turns = matches!(live, Talker::Turns(_));
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         let r = Ruler::screen(1920, 1080, Rect::new(0, 0, 1920, 1080));
         let spot = |i: i32| anchor::Spot {
@@ -237,6 +246,8 @@ mod bench {
             };
             out.iter().try_for_each(|o| parse_line(o).map(|_| ()))
         };
+        // From the request to the first word and to the first call.
+        let (mut words_ms, mut call_ms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
         let (mut named, mut bare, mut other, mut wrong, mut silent, mut asked) = (0, 0, 0, 0, 0, 0);
         let mut raw = Vec::new();
         for want in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -250,6 +261,7 @@ mod bench {
             live.send(realtime::text_turn(want, true))?;
             let t = Instant::now();
             let mut said: Vec<(String, bool)> = Vec::new();
+            let (mut word, mut call) = (None, None);
             let mut over = false;
             while !over && t.elapsed() < Duration::from_secs(12) {
                 live.poll_raw(&mut raw)?;
@@ -257,6 +269,7 @@ mod bench {
                     for e in realtime::parse(&m) {
                         match e {
                             AgentEvent::Call(c) => {
+                                call.get_or_insert(t.elapsed().as_secs_f64() * 1000.0);
                                 let draw = c.name == "draw";
                                 if draw || c.name == "act" {
                                     said.extend(c.arg("lines").lines().map(|l| (l.trim().to_string(), draw)));
@@ -270,6 +283,10 @@ mod bench {
                                     Scheduling::Silent,
                                 ))?;
                             }
+                            AgentEvent::Said(_) => {
+                                word.get_or_insert(t.elapsed().as_secs_f64() * 1000.0);
+                            }
+                            AgentEvent::TurnDone if turns => over = true,
                             AgentEvent::TurnDone => over = !said.is_empty() || t.elapsed() > Duration::from_secs(4),
                             AgentEvent::Error(e) => return Err(e),
                             _ => {}
@@ -277,6 +294,8 @@ mod bench {
                     }
                 }
             }
+            words_ms.extend(word);
+            call_ms.extend(call);
             silent += said.is_empty() as u32;
             for (l, draw) in &said {
                 if l.starts_with('[') {
@@ -300,6 +319,23 @@ mod bench {
                 said.iter().map(|s| s.0.as_str()).collect::<Vec<_>>().join(" | ")
             );
         }
+        for v in [&mut words_ms, &mut call_ms] {
+            v.sort_by(f64::total_cmp);
+        }
+        let at = |v: &[f64], q: f64| {
+            v.get(((v.len() as f64 - 1.0) * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        println!(
+            "== time: first word median {:.0} p90 {:.0} ms ({}), first call median {:.0} p90 {:.0} ms ({})",
+            at(&words_ms, 0.5),
+            at(&words_ms, 0.9),
+            words_ms.len(),
+            at(&call_ms, 0.5),
+            at(&call_ms, 0.9),
+            call_ms.len()
+        );
         println!(
             "== say: {asked} requests, lines: {named} by name, {bare} by bare numbers, {other} other; written wrong {wrong}; no call {silent}"
         );
@@ -320,7 +356,11 @@ mod bench {
         if let Some(eye) = mode.strip_prefix("eye:") {
             return look(eye, &full, &things, per);
         }
-        let img = frame::shrink_rgb(&full, pw as usize, ph as usize);
+        let img = if std::env::var_os("YUI_BENCH_TURNS").is_some() {
+            full.clone()
+        } else {
+            frame::shrink_rgb(&full, pw as usize, ph as usize)
+        };
         let note = std::env::var("YUI_BENCH_NOTE").unwrap_or_else(|_| {
             "Numbers: 0-1000 across and 0-1000 down the video frame you see. Lengths (R, pen steps) are thousandths of its width; 100 across is as long as 178 down.\n".into()
         });

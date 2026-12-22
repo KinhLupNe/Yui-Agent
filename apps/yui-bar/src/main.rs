@@ -56,6 +56,8 @@ struct Bar {
     hearing: Mutex<Option<bool>>,
     /// The ears are `yui live` (Live mode, design 8), not `yui listen`.
     live: AtomicBool,
+    /// Live in turns ("giả live").
+    turns: AtomicBool,
     /// Live could not be used: run `yui listen` from now on.
     live_failed: AtomicBool,
 }
@@ -99,7 +101,11 @@ fn tray_status(app: &AppHandle) {
     } else if !bar.voice.load(Ordering::SeqCst) {
         "tắt nghe"
     } else if bar.live.load(Ordering::SeqCst) {
-        "sẵn sàng (nói chuyện liên tục)"
+        if bar.turns.load(Ordering::SeqCst) {
+            "sẵn sàng (giả live)"
+        } else {
+            "sẵn sàng (Live)"
+        }
     } else {
         "sẵn sàng (giữ phím để nói)"
     };
@@ -616,7 +622,9 @@ fn start_ears(app: AppHandle) {
             starts += 1;
             // Settings are read again at each start: a restart takes changes.
             let set = settings::load();
-            let want_live = std::env::var("YUI_LIVE").map(|v| v.trim() != "0").unwrap_or(set.live);
+            let want_live = std::env::var("YUI_LIVE")
+                .map(|v| v.trim() != "0")
+                .unwrap_or(set.talk() != settings::Talk::Hold);
             let bar = app.state::<Bar>();
             let live = want_live && !bar.live_failed.load(Ordering::SeqCst);
             bar.live.store(live, Ordering::SeqCst);
@@ -628,6 +636,9 @@ fn start_ears(app: AppHandle) {
                 }
             }
             cmd.arg(if live { "live" } else { "listen" }).arg("--bar");
+            if live && set.talk() == settings::Talk::Turns {
+                cmd.arg("--turns");
+            }
             let target = *bar.target.lock().unwrap();
             if live && target != 0 {
                 cmd.arg("--hwnd").arg(target.to_string());
@@ -697,6 +708,10 @@ fn ear_line(app: &AppHandle, line: &str) {
         "N" => app.emit_to("bar", "voice-note", rest),
         "M" => {
             let mode = if rest.starts_with("live") { "live" } else { "fallback" };
+            let turns = rest == "live turns";
+            app.state::<Bar>().turns.store(turns, Ordering::SeqCst);
+            tray_status(app);
+            let _ = app.emit_to("bar", "talk-turns", turns);
             app.emit_to("bar", "voice-mode", mode.to_string())
         }
         "U" => app.emit_to("bar", "live-user", rest),

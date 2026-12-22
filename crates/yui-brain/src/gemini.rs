@@ -286,6 +286,41 @@ pub fn split_slot(slot: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The pieces of a stream; `on_piece` returns false to stop reading.
+fn read_stream(
+    resp: &mut ureq::http::Response<ureq::Body>,
+    t0: Instant,
+    on_piece: &mut dyn FnMut(&Value) -> bool,
+) -> Result<Timing, String> {
+    let mut timing = Timing::default();
+    let reader = BufReader::new(resp.body_mut().as_reader());
+    let mut sse = Sse::default();
+    let mut handle = |data: String, timing: &mut Timing| -> Result<bool, String> {
+        let v: Value = serde_json::from_str(&data).map_err(|e| format!("Gemini: chunk lạ: {e}"))?;
+        if let Some(msg) = v.pointer("/error/message").and_then(|m| m.as_str()) {
+            return Err(format!("Gemini: {msg}"));
+        }
+        if !chunk_text(&v).is_empty() {
+            timing.first_text_ms.get_or_insert(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        Ok(on_piece(&v))
+    };
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("Gemini: mất kết nối giữa chừng: {e}"))?;
+        if let Some(data) = sse.line(&line)
+            && !handle(data, &mut timing)?
+        {
+            timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            return Ok(timing);
+        }
+    }
+    if let Some(data) = sse.end() {
+        handle(data, &mut timing)?;
+    }
+    timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok(timing)
+}
+
 impl Gemini {
     pub fn from_env() -> Result<Gemini, String> {
         let keys = keys_from_env();
@@ -395,12 +430,16 @@ impl Gemini {
 
     /// POST `{BASE}/models/<model>:<method>` with the slot's key.
     fn post(&self, slot: &str, method: &str, r: &Request) -> Result<ureq::http::Response<ureq::Body>, String> {
+        self.post_raw(slot, method, &body(r))
+    }
+
+    fn post_raw(&self, slot: &str, method: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, String> {
         let model = split_slot(slot).0;
         self.agent
             .post(&format!("{BASE}/models/{model}:{method}"))
             .header("x-goog-api-key", self.key_for(slot))
             .header("content-type", "application/json")
-            .send(body(r).to_string())
+            .send(body.to_string())
             .map_err(|e| format!("Gemini: không gọi được: {e}"))
     }
 
@@ -426,21 +465,18 @@ impl Gemini {
         on_fail: &mut dyn FnMut(&str, &str, f64),
     ) -> Result<(String, Timing), String> {
         let mut errors = Vec::new();
-        // Any failure moves on at once: the same model on the next key
-        // first, then the next model.
         for (i, model) in models.iter().enumerate() {
             let last = i + 1 == models.len();
-            let mut got_text = false;
+            let mut got = false;
             let t0 = Instant::now();
-            let mut relay = |t: &str| {
-                got_text = true;
+            match self.stream(model, r, &mut |t| {
+                got = true;
                 on_text(t)
-            };
-            match self.stream(model, r, &mut relay) {
+            }) {
                 Ok(t) => return Ok((model.clone(), t)),
                 Err(e) => {
                     on_fail(model, &e, t0.elapsed().as_secs_f64() * 1000.0);
-                    if got_text || last || !Self::worth_another(&e) {
+                    if got || last || !Self::worth_another(&e) {
                         if errors.is_empty() {
                             return Err(e);
                         }
@@ -456,6 +492,21 @@ impl Gemini {
         } else {
             errors.join("; ")
         })
+    }
+
+    /// Stream the answer to a whole request body (a conversation with
+    /// tools) from one slot, every piece as it is. `on_piece` returns false
+    /// to stop.
+    pub fn stream_raw(
+        &self,
+        slot: &str,
+        body: &Value,
+        on_piece: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<Timing, String> {
+        let t0 = Instant::now();
+        let mut resp = self.post_raw(slot, "streamGenerateContent?alt=sse", body)?;
+        Self::check(&mut resp)?;
+        read_stream(&mut resp, t0, on_piece)
     }
 
     /// A daily or per-minute quota that ran out ("429 ... quota ...
@@ -524,37 +575,10 @@ impl Gemini {
             }
             return Err(e);
         }
-        let mut timing = Timing::default();
-        let reader = BufReader::new(resp.body_mut().as_reader());
-        let mut sse = Sse::default();
-        let mut handle = |data: String, timing: &mut Timing| -> Result<bool, String> {
-            let v: Value = serde_json::from_str(&data).map_err(|e| format!("Gemini: chunk lạ: {e}"))?;
-            if let Some(msg) = v.pointer("/error/message").and_then(|m| m.as_str()) {
-                return Err(format!("Gemini: {msg}"));
-            }
-            let text = chunk_text(&v);
-            if !text.is_empty() {
-                timing.first_text_ms.get_or_insert(t0.elapsed().as_secs_f64() * 1000.0);
-                if !on_text(&text) {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
-        for line in reader.lines() {
-            let line = line.map_err(|e| format!("Gemini: mất kết nối giữa chừng: {e}"))?;
-            if let Some(data) = sse.line(&line)
-                && !handle(data, &mut timing)?
-            {
-                timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                return Ok(timing);
-            }
-        }
-        if let Some(data) = sse.end() {
-            handle(data, &mut timing)?;
-        }
-        timing.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        Ok(timing)
+        read_stream(&mut resp, t0, &mut |v| {
+            let text = chunk_text(v);
+            text.is_empty() || on_text(&text)
+        })
     }
 
     /// One whole answer (the decider's JSON).

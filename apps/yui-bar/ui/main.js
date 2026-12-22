@@ -22,6 +22,8 @@ let mode = "live";
 const LIVE_QUIET_MS = 20000;
 let quietTimer = null;
 let liveWorking = false;
+// Live in turns ("giả live"): the same talk, another way inside.
+let turns = false;
 
 let state = "idle";
 let fadeTimer = null;
@@ -36,7 +38,8 @@ let lastByVoice = false;
 
 function placeholder() {
   if (mode === "live") {
-    input.placeholder = voice ? "Cứ nói chuyện với Yui, hoặc gõ..." : "Gõ để nói với Yui...";
+    const how = turns ? "Giả live" : "Live";
+    input.placeholder = voice ? `${how}: cứ nói chuyện với Yui, hoặc gõ...` : `${how}: gõ để nói với Yui...`;
   } else {
     input.placeholder = voice ? "Nói hoặc gõ để nhờ Yui..." : "Nhờ Yui làm gì đó...";
   }
@@ -315,6 +318,11 @@ listen("voice-mode", ({ payload }) => {
     tool.textContent = "";
     if (state === "idle") show("ℹ Chưa dùng được Live, Yui chuyển về cách nói từng lệnh");
   }
+});
+
+listen("talk-turns", ({ payload }) => {
+  turns = Boolean(payload);
+  placeholder();
 });
 
 listen("live-user", ({ payload }) => {
