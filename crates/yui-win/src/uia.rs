@@ -16,15 +16,17 @@ use windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Line, TextUnit_Paragraph, TreeScope_Element, TreeScope_Subtree, UIA_AppBarControlTypeId,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId,
-    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Line,
+    TextUnit_Paragraph, TreeScope_Element, TreeScope_Subtree, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
     UIA_GridItemColumnPropertyId, UIA_GridItemRowPropertyId, UIA_HyperlinkControlTypeId, UIA_IsDialogPropertyId,
     UIA_IsEnabledPropertyId, UIA_IsGridItemPatternAvailablePropertyId, UIA_IsOffscreenPropertyId,
     UIA_IsPasswordPropertyId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, IsWindowVisible};
 use windows::core::{BOOL, BSTR};
@@ -177,6 +179,72 @@ impl Uia {
             }
         }
         out
+    }
+
+    /// The thing at a point as it is now: the innermost one a person would
+    /// name, with what it holds and whether it is chosen, on, or focused.
+    pub fn read_at(&self, x: i32, y: i32) -> Option<Reading> {
+        // SAFETY: reads on live elements; every failure is "not known".
+        unsafe {
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut e = self.uia.ElementFromPointBuildCache(POINT { x, y }, &self.point).ok()?;
+            for _ in 0..8 {
+                let role = e.CachedControlType().map(|c| c.0).unwrap_or(0);
+                let grid = Self::grid_of(&e);
+                if grid.is_some() || table::actionable(role) || role == role::DOCUMENT {
+                    let secret = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+                    let r = e.CachedBoundingRectangle().unwrap_or_default();
+                    return Some(Reading {
+                        role,
+                        name: e
+                            .CachedName()
+                            .map(|s| s.to_string().trim().to_string())
+                            .unwrap_or_default(),
+                        cell: grid.is_some(),
+                        rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+                        value: if secret { None } else { Self::value_of(&e) },
+                        selected: e
+                            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                            .and_then(|p| p.CurrentIsSelected())
+                            .ok()
+                            .map(|b| b.as_bool()),
+                        on: e
+                            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                            .and_then(|p| p.CurrentToggleState())
+                            .ok()
+                            .map(|t| t.0 == 1),
+                        open: e
+                            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                            .and_then(|p| p.CurrentExpandCollapseState())
+                            .ok()
+                            .filter(|s| s.0 < 3)
+                            .map(|s| s.0 == 1),
+                        focused: e.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false),
+                    });
+                }
+                e = walker.GetParentElementBuildCache(&e, &self.point).ok()?;
+            }
+        }
+        None
+    }
+
+    /// What has the keyboard now.
+    pub fn focused(&self) -> Option<aim::Node> {
+        // SAFETY: reads on the focused element.
+        unsafe {
+            let e = self.uia.GetFocusedElementBuildCache(&self.point).ok()?;
+            let r = e.CachedBoundingRectangle().unwrap_or_default();
+            Some(aim::Node {
+                role: e.CachedControlType().map(|c| c.0).unwrap_or(0),
+                name: e
+                    .CachedName()
+                    .map(|s| s.to_string().trim().to_string())
+                    .unwrap_or_default(),
+                rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+                enabled: true,
+                grid: Self::grid_of(&e),
+            })
+        }
     }
 
     fn value_of(e: &IUIAutomationElement) -> Option<String> {
@@ -397,6 +465,59 @@ impl Uia {
             fp.focus_value = self.value(e).map(|v| hash_str(&v));
         }
         fp
+    }
+}
+
+/// A thing of an app as it is right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub role: i32,
+    pub name: String,
+    pub cell: bool,
+    /// Physical pixels.
+    pub rect: Rect,
+    pub value: Option<String>,
+    pub selected: Option<bool>,
+    /// A switch or a check box is on.
+    pub on: Option<bool>,
+    /// A menu or a list is open.
+    pub open: Option<bool>,
+    pub focused: bool,
+}
+
+impl Reading {
+    /// In the user's words: `ô "B2" đang được chọn, có chữ "100"`.
+    pub fn text(&self) -> String {
+        let mut is = Vec::new();
+        if self.selected == Some(true) {
+            is.push("đang được chọn".to_string());
+        } else if self.focused {
+            is.push("đang có con trỏ".to_string());
+        }
+        if let Some(on) = self.on {
+            is.push(if on { "đang bật" } else { "đang tắt" }.to_string());
+        }
+        if let Some(open) = self.open {
+            is.push(if open { "đang mở ra" } else { "đang đóng" }.to_string());
+        }
+        if let Some(v) = &self.value
+            && (self.cell || matches!(self.role, role::EDIT | role::COMBO_BOX | role::SPINNER))
+        {
+            is.push(if v.trim().is_empty() {
+                "đang trống".to_string()
+            } else {
+                format!("có chữ \"{}\"", v.chars().take(80).collect::<String>())
+            });
+        }
+        let name: String = self.name.chars().take(60).collect();
+        format!("{} \"{name}\" {}", aim::sort_name(self.role), is.join(", "))
+            .trim()
+            .to_string()
+    }
+
+    /// The states a press can change, to see that it did.
+    pub fn state(&self) -> (Option<bool>, Option<bool>, Option<bool>, bool) {
+        (self.selected, self.on, self.open, self.focused)
     }
 }
 

@@ -43,6 +43,10 @@ pub struct Spot {
     /// What the app calls it, or the request's own words.
     pub name: String,
     pub how: How,
+    /// What sort of control the app says it is (0: not known).
+    pub role: i32,
+    /// A cell of a grid.
+    pub cell: bool,
 }
 
 impl Spot {
@@ -55,7 +59,16 @@ impl Spot {
             lines: lines.iter().copied().map(t).collect(),
             name: name.chars().take(60).collect(),
             how,
+            role: 0,
+            cell: false,
         })
+    }
+
+    /// The same, known to be this thing of the app.
+    pub fn being(mut self, n: &Node) -> Spot {
+        self.role = n.role;
+        self.cell = n.grid.is_some();
+        self
     }
 
     pub fn center(&self) -> (i32, i32) {
@@ -232,13 +245,13 @@ pub fn expand_act(line: &str, rs: &[Ref], spots: &[Spot]) -> Vec<String> {
         let (x, y) = s.center();
         refs::point_for(&verb, x.max(0) as u32, y.max(0) as u32)
     };
-    if verb == "type"
+    if matches!(verb.as_str(), "type" | "fill")
         && let (Some(r), Some(s)) = (rs.first(), spots.first())
     {
         let (x, y) = s.center();
         return vec![
             format!("click {},{}", x.max(0), y.max(0)),
-            format!("type {}", line[r.end..].trim()),
+            format!("{verb} {}", line[r.end..].trim()),
         ];
     }
     vec![refs::substitute(line, rs, &spots.iter().map(at).collect::<Vec<_>>())]
@@ -404,6 +417,8 @@ mod tests {
             lines: vec![(x, y, w, h)],
             name: "x".into(),
             how: How::Name,
+            role: 0,
+            cell: false,
         }
     }
 

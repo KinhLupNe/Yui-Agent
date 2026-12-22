@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::TRUE;
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::core::BOOL;
 
 use crate::capture::Eyes;
@@ -183,6 +184,8 @@ pub struct Session {
     /// What the next pointer line is meant for, checked once the pointer
     /// is there and nothing is pressed yet.
     meant: Option<Meant>,
+    /// The last click: when and where.
+    clicked: Option<(Instant, (i32, i32))>,
     /// The last flight, for the press marks.
     arrived: Option<Arrived>,
 }
@@ -195,12 +198,24 @@ struct Arrived {
 }
 
 /// A thing chosen by its name: how to know it again under the pointer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Meant {
     pub name: String,
     /// Its frame when it was found (physical pixels).
     pub rect: Rect,
+    /// A cell of a grid: what is typed takes the place of what it held, is
+    /// committed, and read back.
+    pub cell: bool,
+    /// A field of one line: typing takes the place of what it held.
+    pub field: bool,
+    /// For `fill`: the frame of every cell, row by row.
+    pub cells: Vec<Vec<Rect>>,
 }
+
+/// The thing was no longer where it was found: worth finding once more.
+pub const MOVED: &str = "không còn ở chỗ vừa tìm";
+/// How long the app gets to show what a press did.
+const SHOWN: [u64; 5] = [30, 40, 60, 80, 90];
 
 /// How one line ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +272,7 @@ impl Session {
             last_action: None,
             snapped: None,
             meant: None,
+            clicked: None,
             arrived: None,
         })
         .map(|mut s| {
@@ -542,7 +558,7 @@ impl Session {
             .map(|n| format!("{} \"{}\"", aim::sort_name(n.role), n.name))
             .unwrap_or_else(|| "thứ khác".into());
         Err(format!(
-            "chuột tới nơi thì dưới nó là {now}, không còn là \"{}\": màn hình vừa đổi, nên chưa bấm. Nhìn hình mới rồi gọi tên lại",
+            "\"{}\" {MOVED}: dưới chuột giờ là {now}, nên chưa bấm. Nhìn hình mới rồi gọi tên lại",
             m.name
         ))
     }
@@ -846,6 +862,17 @@ impl Session {
     fn click_here(&mut self, button: Button, double: bool) -> Result<(), Fail> {
         input::modifier_guard()?;
         let at = desktop::cursor();
+        // Two clicks on one spot are two clicks, never a double one.
+        // SAFETY: reads a system setting.
+        let double_ms = unsafe { GetDoubleClickTime() } as u64;
+        if let Some((t, p)) = self.clicked
+            && (p.0 - at.0).abs() < 8
+            && (p.1 - at.1).abs() < 8
+        {
+            let gone = t.elapsed().as_millis() as u64;
+            sleep_checked((double_ms + 60).saturating_sub(gone))?;
+        }
+        self.clicked = Some((Instant::now(), at));
         for k in 0..if double { 2 } else { 1 } {
             if k > 0 {
                 sleep_checked(70)?;
@@ -888,14 +915,273 @@ impl Session {
         );
     }
 
+    /// Whether the cell `m` is the one chosen now, as far as the app says.
+    fn chosen(&self, m: &Meant) -> Option<bool> {
+        let (x, y) = m.rect.center();
+        let r = self.uia.read_at(x as i32, y as i32)?;
+        if r.selected == Some(true) || r.focused {
+            return Some(true);
+        }
+        // Another cell has the keyboard: surely not this one.
+        let f = self.uia.focused()?;
+        if f.grid.is_some() && !f.name.is_empty() {
+            return Some(f.name == m.name);
+        }
+        None
+    }
+
+    /// Click the thing `meant` (or what is under the pointer) and say what
+    /// the app shows of it afterwards, within about 300 ms.
+    fn click_and_read(&mut self, button: Button, double: bool) -> Result<String, Fail> {
+        let at = desktop::cursor();
+        let m = self.meant.clone();
+        let cell = m.as_ref().filter(|m| m.cell && button == Button::Left && !double);
+        if let Some(m) = cell
+            && self.chosen(m) == Some(true)
+        {
+            return Ok(format!("ô \"{}\" đã được chọn sẵn, không bấm lại", m.name));
+        }
+        let front = || (focus::foreground().0, focus::title(focus::foreground()));
+        let (win, had) = (front(), self.uia.read_at(at.0, at.1));
+        self.click_here(button, double)?;
+        for ms in SHOWN {
+            sleep_checked(ms)?;
+            let now = front();
+            if now != win {
+                return Ok(format!("cửa sổ ở trên giờ là \"{}\"", now.1));
+            }
+            if let Some(m) = cell {
+                if self.chosen(m) == Some(true) {
+                    return Ok(format!("ô \"{}\" đang được chọn", m.name));
+                }
+                continue;
+            }
+            let r = self.uia.read_at(at.0, at.1);
+            match (&had, &r) {
+                (Some(a), Some(b)) if a.name != b.name || a.state() != b.state() || a.value != b.value => {
+                    return Ok(b.text());
+                }
+                (Some(a), None) => return Ok(format!("\"{}\" không còn ở đó nữa", a.name)),
+                _ => {}
+            }
+        }
+        if let Some(m) = cell
+            && self.chosen(m) == Some(false)
+        {
+            // Once more, then the truth.
+            trace::note(Lane::Input, Lane::Input, "ô chọn chưa đúng, bấm lại một lần", &m.name);
+            self.click_here(button, false)?;
+            sleep_checked(120)?;
+            if self.chosen(m) == Some(false) {
+                let on = self.uia.focused().map(|f| f.name).unwrap_or_default();
+                return Err(Fail::Error(format!(
+                    "đã bấm hai lần nhưng app báo ô đang chọn là \"{on}\", không phải \"{}\"",
+                    m.name
+                )));
+            }
+            return Ok(format!("ô \"{}\" đang được chọn (bấm lần hai)", m.name));
+        }
+        Ok(match self.uia.read_at(at.0, at.1) {
+            Some(r) => format!("{}; app chưa báo có gì đổi, nhìn hình mới", r.text()),
+            None => "app không cho đọc lại; nhìn hình mới".into(),
+        })
+    }
+
+    fn press_key(&mut self, vk: u16) -> Result<(), Fail> {
+        halt_check()?;
+        self.effect = true;
+        input::key(vk, true)?;
+        std::thread::sleep(Duration::from_millis(8));
+        input::key(vk, false)?;
+        Ok(())
+    }
+
+    /// What the cell with this frame holds; None when the app does not say.
+    fn held(&self, r: &Rect) -> Option<String> {
+        let (x, y) = r.center();
+        self.uia.read_at(x as i32, y as i32)?.value
+    }
+
+    /// Wait until the cell holds the text (at most ~400 ms).
+    fn holds(&self, r: &Rect, text: &str) -> Result<Option<String>, Fail> {
+        let mut last = None;
+        for ms in [40, 60, 100, 200] {
+            sleep_checked(ms)?;
+            last = self.held(r);
+            if last.as_deref().is_some_and(|v| typing::holds(v, text)) {
+                break;
+            }
+        }
+        Ok(last)
+    }
+
+    fn go_to(&mut self, r: &Rect) -> Result<(), Fail> {
+        let (x, y) = r.center();
+        let to = (x as i32, y as i32);
+        mover::launch(&self.desk, to, Speed::Fast, false).wait()?;
+        mover::settle(&self.desk, to)?;
+        self.click_here(Button::Left, false)
+    }
+
+    /// Text into the chosen cell, then Enter or Tab: an app keeps what is
+    /// typed only once it is committed (typed twice, 100 became 100100).
+    fn commit(&mut self, text: &str, vk: u16, paste: bool) -> Result<(), Fail> {
+        if paste {
+            // In the cell's own editor, so it is text and not cells.
+            self.press_key(0x71)?;
+            sleep_checked(40)?;
+            input::key(0x11, true)?;
+            let a = self.press_key(0x41);
+            input::key(0x11, false)?;
+            a?;
+            if !clipboard::paste(text)? {
+                return Err(Fail::Error("không mượn được clipboard để dán chữ có dấu".into()));
+            }
+        } else {
+            self.type_keys(text)?;
+        }
+        sleep_checked(25)?;
+        self.press_key(vk)
+    }
+
+    /// Text into the cell `m`, which is chosen already; what it holds then.
+    fn write_cell(&mut self, m: &Meant, text: &str) -> Result<String, Fail> {
+        if self.held(&m.rect).is_some_and(|v| v.trim() == text.trim()) {
+            return Ok(format!("ô \"{}\" đã có sẵn \"{text}\", không gõ lại", m.name));
+        }
+        self.commit(text, 0x0D, false)?;
+        let mut now = self.holds(&m.rect, text)?;
+        if now.as_deref().is_some_and(|v| !typing::holds(v, text)) {
+            // An IME can rewrite keys: once more, through the clipboard.
+            self.go_to(&m.rect)?;
+            self.commit(text, 0x0D, true)?;
+            now = self.holds(&m.rect, text)?;
+        }
+        match now {
+            Some(v) if typing::holds(&v, text) => Ok(format!("đọc lại: ô \"{}\" có \"{v}\"", m.name)),
+            Some(v) => Err(Fail::Error(format!(
+                "ô \"{}\" đang có \"{v}\", không phải \"{text}\" (đã thử hai cách). Gõ lại cả ô: type @\"ô {}\" \"...\"",
+                m.name, m.name
+            ))),
+            None => Ok(format!(
+                "đã gõ vào ô \"{}\" và Enter; app không cho đọc lại, nhìn hình mới",
+                m.name
+            )),
+        }
+    }
+
+    /// Rows of text into the cells from the chosen one on, every one read
+    /// back and a wrong one written again.
+    fn fill(&mut self, m: &Meant, rows: &[Vec<String>]) -> Result<String, Fail> {
+        if m.cells.is_empty() {
+            return Err(Fail::Error(
+                "fill cần ô bắt đầu, ví dụ fill @\"ô A1\" \"Tên | Giá\"".into(),
+            ));
+        }
+        for (r, row) in rows.iter().enumerate() {
+            if r > 0 {
+                self.go_to(&m.cells[r][0])?;
+                sleep_checked(30)?;
+            }
+            for (c, text) in row.iter().enumerate() {
+                halt_check()?;
+                if focus::foreground() != self.target {
+                    return Err(Fail::Error(format!(
+                        "cửa sổ khác vừa lên trước nên dừng ở hàng {} cột {}",
+                        r + 1,
+                        c + 1
+                    )));
+                }
+                let last = c + 1 == row.len();
+                let vk = if last { 0x0D } else { 0x09 };
+                if text.is_empty() {
+                    self.press_key(vk)?;
+                } else {
+                    self.commit(text, vk, false)?;
+                }
+                sleep_checked(15)?;
+            }
+        }
+        sleep_checked(150)?;
+        let (mut good, mut blind, mut bad) = (0, 0, Vec::new());
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                let at = m.cells[r][c];
+                match self.held(&at) {
+                    None => blind += 1,
+                    Some(v) if typing::holds(&v, text) => good += 1,
+                    Some(_) => {
+                        self.go_to(&at)?;
+                        self.commit(text, 0x0D, true)?;
+                        match self.holds(&at, text)? {
+                            Some(v) if typing::holds(&v, text) => good += 1,
+                            v => bad.push(format!(
+                                "hàng {} cột {} có \"{}\" thay vì \"{text}\"",
+                                r + 1,
+                                c + 1,
+                                v.unwrap_or_default()
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+        if !bad.is_empty() {
+            return Err(Fail::Error(format!(
+                "điền đúng {good} ô, còn sai: {}. Chỉ gõ lại các ô sai",
+                bad.join("; ")
+            )));
+        }
+        Ok(if blind > 0 {
+            format!("đã gõ xong; app không cho đọc lại {blind} ô, nhìn hình mới")
+        } else {
+            format!("đọc lại từ app: đúng cả {good} ô")
+        })
+    }
+
+    /// A line of text into the field that was just clicked.
+    fn write_field(&mut self, m: &Meant, text: &str) -> Result<String, Fail> {
+        let had = self.held(&m.rect);
+        if had.as_deref().is_some_and(|v| v.trim() == text.trim()) {
+            return Ok(format!("ô \"{}\" đã có sẵn chữ này, không gõ lại", m.name));
+        }
+        if had.as_deref().is_none_or(|v| !v.is_empty()) {
+            input::key(0x11, true)?;
+            let a = self.press_key(0x41);
+            input::key(0x11, false)?;
+            a?;
+        }
+        self.type_text(text)?;
+        let mut now = None;
+        for ms in [40, 60, 100, 200] {
+            sleep_checked(ms)?;
+            now = self.held(&m.rect);
+            // A field may complete what is typed: it has to be in there.
+            if now.as_deref().is_some_and(|v| v.contains(text.trim())) {
+                return Ok(format!("đọc lại: ô \"{}\" có \"{}\"", m.name, now.unwrap_or_default()));
+            }
+        }
+        match now {
+            Some(v) => Err(Fail::Error(format!(
+                "ô \"{}\" đang có \"{v}\", không phải \"{text}\". Gõ lại cả ô: type @\"ô {}\" \"...\"",
+                m.name, m.name
+            ))),
+            None => Ok("đã gõ; app không cho đọc lại, nhìn hình mới".into()),
+        }
+    }
+
     fn line(&mut self, cmd: &Command) -> Result<Report, Fail> {
         let speed = self.opts.speed;
         let mut field: Option<Element> = None;
         let mut expect = Expect::AnyChange;
         // The baseline is taken just before the first effect.
         let mut verifier: Option<Verifier> = None;
-        let verify =
-            self.opts.verify && cmd.has_effect() && !matches!(cmd, Command::Open { .. } | Command::Window { .. });
+        // Without a table the app is asked about the thing itself: quick,
+        // and it says what is so, not only that something changed.
+        let verify = self.opts.verify
+            && self.opts.table
+            && cmd.has_effect()
+            && !matches!(cmd, Command::Open { .. } | Command::Window { .. });
         let mut baseline = |s: &mut Session, field: Option<&Element>, expect: Expect| {
             if verify {
                 let fp = s.uia.fingerprint(s.target, field);
@@ -925,7 +1211,11 @@ impl Session {
                 self.still_there(desktop::cursor())?;
                 let looked = t0.elapsed();
                 let t0 = Instant::now();
-                self.click_here(*button, *double)?;
+                if self.opts.table {
+                    self.click_here(*button, *double)?;
+                } else {
+                    note = Some(self.click_and_read(*button, *double)?);
+                }
                 self.marks("cú bấm", looked, t0.elapsed());
             }
             Command::Move { target } => {
@@ -989,6 +1279,22 @@ impl Session {
                     input::wheel_notch(*notches > 0)?;
                 }
             }
+            Command::Fill { rows } => {
+                self.fence(None)?;
+                let m = self.meant.clone().unwrap_or_default();
+                note = Some(self.fill(&m, rows)?);
+            }
+            Command::Type { target: None, text }
+                if !self.opts.table && self.meant.as_ref().is_some_and(|m| m.cell || m.field) =>
+            {
+                self.fence(None)?;
+                let m = self.meant.clone().unwrap_or_default();
+                note = Some(if m.cell {
+                    self.write_cell(&m, text)?
+                } else {
+                    self.write_field(&m, text)?
+                });
+            }
             Command::Type { target, text } => {
                 expect = Expect::ValueChange;
                 let before: Option<String>;
@@ -1037,6 +1343,13 @@ impl Session {
                 for vk in vks.iter().rev() {
                     input::key(*vk, false)?;
                     std::thread::sleep(Duration::from_millis(8));
+                }
+                if !self.opts.table {
+                    sleep_checked(120)?;
+                    note = self.uia.focused().filter(|f| !f.name.is_empty()).map(|f| {
+                        let name: String = f.name.chars().take(60).collect();
+                        format!("con trỏ đang ở {} \"{name}\"", aim::sort_name(f.role))
+                    });
                 }
             }
             Command::Wait { ms } => {
@@ -1193,7 +1506,6 @@ impl Session {
     /// Type one line of text at the caret (design 6.2).
     fn type_text(&mut self, text: &str) -> Result<String, Fail> {
         input::modifier_guard()?;
-        let window = focus::foreground();
         if typing::method(text, false, self.ime) == Method::Paste {
             halt_check()?;
             self.effect = true;
@@ -1207,6 +1519,14 @@ impl Session {
                 ));
             }
         }
+        let latency = self.type_keys(text)?;
+        Ok(format!("gõ từng ký tự, cửa sổ phản hồi {latency} ms"))
+    }
+
+    /// Key by key into whatever has the keyboard; the window's response time.
+    fn type_keys(&mut self, text: &str) -> Result<u64, Fail> {
+        input::modifier_guard()?;
+        let window = focus::foreground();
         let mut latency = focus::latency_ms(window);
         for step in typing::plan(text) {
             if step.check {
@@ -1220,7 +1540,7 @@ impl Session {
             self.effect = true;
             input::unicode(&step.units)?;
         }
-        Ok(format!("gõ từng ký tự, cửa sổ phản hồi {latency} ms"))
+        Ok(latency)
     }
 
     /// Look again on the schedule until changed and stable, or give up.

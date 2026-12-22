@@ -52,6 +52,7 @@ use yui_core::manual;
 use yui_core::motion::Speed;
 use yui_core::refs;
 use yui_core::ruler::Ruler;
+use yui_core::table::role;
 use yui_core::tidy;
 use yui_core::trace::{self, Lane as L};
 use yui_core::voice::{self, Transcript, Vad, VadOut};
@@ -95,10 +96,17 @@ const LOCATE_SYSTEM: &str = r#"You find one thing on a Windows screenshot: a con
 const NAMES_WAIT: Duration = Duration::from_millis(1500);
 /// The same when the picture already gave a rough box to measure.
 const MEASURE_WAIT: Duration = Duration::from_millis(700);
+/// With this many names an app describes itself well: a name it does not
+/// have is not there.
+const TOLD_WELL: usize = 20;
+/// How long the close look may take when something will be pressed: no
+/// press on one look alone.
+const PRESS_LOOK_WAIT: Duration = Duration::from_secs(5);
+/// How long a thing named after a line that changes the screen may take to
+/// come up.
+const LATER_WAIT: Duration = Duration::from_millis(2000);
 /// What is under one point: a short question.
 const AT_WAIT: Duration = Duration::from_millis(500);
-/// A call that waited this long in line was written for another screen.
-const CALL_OLD: Duration = Duration::from_secs(8);
 /// The longest the hands wait for the user to finish a sentence.
 const HOLD_MAX: Duration = Duration::from_secs(10);
 /// After the user stops talking: how long their words may still take, when
@@ -169,8 +177,6 @@ enum Job {
         name: String,
         lines: String,
         draw: bool,
-        /// What should be true afterwards; Yui looks and says if it is.
-        expect: String,
     },
     Find {
         id: String,
@@ -558,14 +564,14 @@ struct Hands {
     /// Reads what the app calls its controls and its text.
     names: Finder,
     awake: bool,
-    /// Looks in a row that said the last act did not do its job.
-    misses: u32,
     /// The last frame sent to the model (the Frame Fence compares with it).
     seen: Arc<Mutex<Option<Arc<Rgb>>>>,
     /// Where each close-up (inspect i1, i2...) was taken, in image pixels.
     closeups: Vec<(i32, i32, f64, f64)>,
     /// The dialog that was in front after the last act.
     dialog: Option<String>,
+    /// What the last window asked for names answered.
+    told: Vec<aim::Node>,
     /// The last window asked for names had cells in it.
     grid: bool,
     /// When the last act ended: a `wait` counts from there.
@@ -596,10 +602,10 @@ impl Hands {
             watch: None,
             names: Finder::start(),
             awake: false,
-            misses: 0,
             seen,
             closeups: Vec::new(),
             dialog: None,
+            told: Vec::new(),
             grid: false,
             ended: None,
         }
@@ -906,6 +912,7 @@ impl Hands {
             whole: a.kind == AimKind::Line,
             para: a.kind == AimKind::Passage,
         });
+        self.told.clear();
         self.names.free(NAMES_WAIT);
         let n = self.names.ask(w, words, None, NAMES_WAIT);
         let ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
@@ -922,6 +929,7 @@ impl Hands {
         };
         let nodes = self.seen_nodes(&n, w);
         self.grid = nodes.iter().any(|n| n.grid.is_some());
+        self.told = nodes.clone();
         let hits: Vec<(Vec<Rect>, &str)> = n
             .hits
             .iter()
@@ -932,7 +940,7 @@ impl Hands {
             .collect();
         let node = || {
             let n = &nodes[aim::pick_near(a, &nodes, hint.map(|(x, y)| (x as f64, y as f64)))?];
-            Spot::of(&[n.rect], &n.name, How::Name)
+            Spot::of(&[n.rect], &n.name, How::Name).map(|s| s.being(n))
         };
         let written = || match &hits[..] {
             [(lines, t)] => Spot::of(lines, t, How::Text),
@@ -1021,7 +1029,7 @@ impl Hands {
     /// A place named in words (`@"nút Lưu"`): first the names and the text
     /// the app itself gives, then the picture, whose rough box is measured
     /// against what is really there.
-    fn resolve_place(&mut self, desc: &str, hint: Option<(u32, u32)>) -> Result<Spot, String> {
+    fn resolve_place(&mut self, desc: &str, hint: Option<(u32, u32)>, act: bool) -> Result<Spot, String> {
         if let Some(p) = self.places.get(desc.trim()) {
             return Ok(p.clone());
         }
@@ -1114,6 +1122,39 @@ impl Hands {
             zoom: 1.0,
             fold: 1,
         });
+        // Pressing asks for more than drawing: with two things of one name,
+        // or a name the app had a moment ago, nothing is guessed from the
+        // picture.
+        if act && !on_bar {
+            let same = aim::equals(&ask, &self.told);
+            if same.len() > 1 {
+                let r = ruler(self.s.as_ref().ok_or("chưa có cửa sổ đích")?);
+                let at: Vec<String> = same
+                    .iter()
+                    .take(5)
+                    .map(|&i| {
+                        let t = self.told[i].rect;
+                        let (x0, y0, x1, y1) = r.of_image((t.x, t.y, t.w, t.h));
+                        format!("{},{}", (x0 + x1) / 2, (y0 + y1) / 2)
+                    })
+                    .collect();
+                return Err(format!(
+                    "có {} thứ cùng tên \"{}\", ở {}. Thêm số để chọn: click @\"{desc}\" {}; không chắc thì hỏi người dùng",
+                    same.len(),
+                    ask.name,
+                    at.join(" và "),
+                    at[0]
+                ));
+            }
+            let near = aim::near_names(&ask, &self.told);
+            if self.told.len() >= TOLD_WELL && !near.is_empty() && ask.kind != AimKind::Icon {
+                return Err(format!(
+                    "app không có thứ nào tên \"{}\" lúc này (có thể đã đóng hoặc đổi rồi). Gần giống: {}. Nhìn hình mới, đừng gọi lại y như cũ",
+                    ask.name,
+                    near.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
         // A cell that is not there is scrolled away: the picture cannot
         // tell one cell from the next.
         if aim::address(&ask.name).is_some() && self.shows_a_grid() {
@@ -1186,7 +1227,13 @@ impl Hands {
             // The taskbar strip is already a close look.
             b
         } else {
-            match locate_in(&self.brain, desc, f, &near, Some(Instant::now() + PASS2_WAIT)) {
+            match locate_in(
+                &self.brain,
+                desc,
+                f,
+                &near,
+                Some(Instant::now() + if act { PRESS_LOOK_WAIT } else { PASS2_WAIT }),
+            ) {
                 Ok(Some(b2)) => {
                     trace::hop(
                         L::Hands,
@@ -1200,6 +1247,20 @@ impl Hands {
                         ),
                     );
                     b2
+                }
+                // It looked closely and it is not there: the first look was
+                // wrong. For a press, no answer is no either.
+                Ok(None) => {
+                    trace::note(L::Hands, L::Hands, "hai lượt nhìn không khớp: coi như không thấy", desc);
+                    return Err(format!(
+                        "không chắc \"{desc}\" ở đâu: nhìn cả màn hình thì tưởng thấy, soi gần thì không có. Chưa bấm gì; nhìn hình mới, gọi đúng chữ đang hiện trên nó hoặc hỏi người dùng"
+                    ));
+                }
+                Err(e) if act => {
+                    trace::note(L::Hands, L::Hands, "chưa soi gần được: không bấm", &e);
+                    return Err(format!(
+                        "app không cho biết tên \"{desc}\" và chưa soi gần được để chắc chắn, nên chưa bấm. Gọi lại, hoặc inspect chỗ đó"
+                    ));
                 }
                 other => {
                     trace::hop(
@@ -1245,6 +1306,20 @@ impl Hands {
             None,
             &format!("\"{desc}\" ở {:?} (px màn hình); ms = cả 2 lượt", p.rect),
         );
+        // Seen on the picture, but the app says it is a title bar: a button
+        // is not there.
+        if act {
+            let (x, y) = p.center();
+            let under = self.names.at(region.x + x, region.y + y, AT_WAIT).unwrap_or_default();
+            if under
+                .first()
+                .is_some_and(|n| n.role == yui_core::table::role::TITLE_BAR)
+            {
+                return Err(format!(
+                    "chỗ nhìn giống \"{desc}\" chỉ là thanh tiêu đề cửa sổ, nên chưa bấm. Nhìn hình mới rồi gọi tên khác"
+                ));
+            }
+        }
         self.keep_found(key, &p, &k.frame);
         Ok(p)
     }
@@ -1283,7 +1358,7 @@ impl Hands {
             let hint = hint.map(|(x, y)| pic.at(x, y)).transpose()?;
             let mut spots = Vec::new();
             for r in &refs::refs(&src) {
-                spots.push(self.resolve_place(&r.text, hint)?);
+                spots.push(self.resolve_place(&r.text, hint, !draw)?);
             }
             about = spots
                 .iter()
@@ -1308,6 +1383,10 @@ impl Hands {
                         w: p.rect.2,
                         h: p.rect.3,
                     },
+                    cell: p.cell,
+                    // One line high: what is typed is meant to be all of it.
+                    field: matches!(p.role, role::EDIT | role::COMBO_BOX | role::SPINNER) && p.rect.3 < 64,
+                    cells: Vec::new(),
                 });
                 anchor::expand_act(&line, &rs, &spots)
             }
@@ -1359,8 +1438,14 @@ impl Hands {
                 about = format!("đã kéo khít vào \"{what}\"");
                 commands = shapes.into_iter().map(Command::Draw).collect();
             }
+            if let (Some(Command::Fill { rows }), Some(m)) = (commands.first(), &mut meant) {
+                m.cells = self.cells(&m.name, rows)?;
+            }
             for command in commands {
-                let clicks = matches!(command, Command::Click { .. } | Command::Drag { .. });
+                let clicks = matches!(
+                    command,
+                    Command::Click { .. } | Command::Drag { .. } | Command::Type { .. } | Command::Fill { .. }
+                );
                 out.push(Planned {
                     line: Line {
                         number,
@@ -1377,12 +1462,41 @@ impl Hands {
         Ok(out)
     }
 
+    /// The frames (physical) of the cells a table goes into, from the cell
+    /// `first` on. All of them must show: nothing is typed out of sight.
+    fn cells(&mut self, first: &str, rows: &[Vec<String>]) -> Result<Vec<Vec<Rect>>, String> {
+        let (col, row) = aim::address(first)
+            .ok_or_else(|| format!("fill bắt đầu từ một ô có địa chỉ, ví dụ fill @\"ô A1\"; \"{first}\" không phải"))?;
+        let w = self.s.as_ref().ok_or("chưa có cửa sổ đích")?.target;
+        self.names.free(NAMES_WAIT);
+        let n = self
+            .names
+            .ask(w, None, None, NAMES_WAIT)
+            .ok_or("app chưa trả lời các ô ở đâu; gọi lại")?;
+        let mut out = Vec::new();
+        for (r, cells) in rows.iter().enumerate() {
+            let mut line = Vec::new();
+            for c in 0..cells.len() {
+                let name = aim::cell_name(col + c as i32, row + r as i32);
+                let rect = aim::cell(&name, &n.nodes)
+                    .map(|i| n.nodes[i].rect)
+                    .filter(|t| self.showing(*t, w).is_some_and(|s| s.w * 2 >= t.w && s.h * 2 >= t.h))
+                    .ok_or_else(|| {
+                        format!("ô {name} không hiện trên màn hình. Phóng to cửa sổ, cuộn tới, hoặc điền ít hàng hơn; chưa gõ ô nào")
+                    })?;
+                line.push(rect);
+            }
+            out.push(line);
+        }
+        Ok(out)
+    }
+
     /// What a click at bare numbers would hit, asked from the app: the
     /// point (moved to the middle of a button-like thing), what to report,
     /// and the word that needs the user's approval. Err when the thing is
     /// smaller than the model's eye is sure of.
     fn grounded(&self, x: u32, y: u32) -> Result<Grounded, String> {
-        use yui_core::table::{actionable, role};
+        use yui_core::table::actionable;
         let s = self.s.as_ref().ok_or("chưa có cửa sổ đích")?;
         let (pic, reg) = (ruler(s), s.frame.region);
         self.names.free(AT_WAIT);
@@ -1430,6 +1544,8 @@ impl Hands {
             meant: does.then(|| Meant {
                 name: n.name.clone(),
                 rect: n.rect,
+                cell: n.grid.is_some(),
+                ..Default::default()
             }),
         })
     }
@@ -1648,7 +1764,7 @@ impl Hands {
         Ok((note, jpeg))
     }
 
-    fn act(&mut self, text: &str, draw: bool, expect: &str) -> (String, bool, Option<Vec<u8>>) {
+    fn act(&mut self, text: &str, draw: bool) -> (String, bool, Option<Vec<u8>>) {
         self.follow_front();
         self.ensure_eyes();
         if self.s.is_none() {
@@ -1734,9 +1850,8 @@ impl Hands {
         let mut ok = true;
         let mut image = None;
         let mut approved = false;
-        let mut effect = false;
-        // The place was only seen on the picture: worth another look.
-        let mut unsure = false;
+        // Lines looked up a second time, when the thing had moved.
+        let mut again: Vec<usize> = Vec::new();
         let mut last = 0;
         let mut done = 0;
         while let Some(t) = todo.pop_front() {
@@ -1752,16 +1867,24 @@ impl Hands {
                     }
                     // What the line before did must be on screen first.
                     if let Some(s) = &self.s {
-                        s.wait_screen_after_action(Duration::from_millis(1500));
+                        s.wait_screen_after_action(Duration::from_millis(500));
                     }
-                    self.follow_front();
-                    app = None;
-                    let planned = self.plan(number, &source, draw, &mut app).and_then(|v| {
-                        for p in &v {
-                            self.fence_point(&p.line.command, p.named)?;
+                    let since = Instant::now();
+                    let planned = loop {
+                        self.follow_front();
+                        app = None;
+                        let planned = self.plan(number, &source, draw, &mut app).and_then(|v| {
+                            for p in &v {
+                                self.fence_point(&p.line.command, p.named)?;
+                            }
+                            Ok(v)
+                        });
+                        // A menu or a page still coming up: once more.
+                        if planned.is_ok() || since.elapsed() > LATER_WAIT || !self.may_go_on() {
+                            break planned;
                         }
-                        Ok(v)
-                    });
+                        std::thread::sleep(Duration::from_millis(200));
+                    };
                     match planned {
                         Ok(v) => {
                             for p in v.into_iter().rev() {
@@ -1817,8 +1940,6 @@ impl Hands {
             let t0 = Instant::now();
             let got = s.step(l);
             approved = matches!(l.command, Command::Confirm { .. });
-            effect |= changes;
-            unsure |= p.about.contains(How::Picture.text());
             trace::hop(
                 L::Hands,
                 to,
@@ -1875,6 +1996,15 @@ impl Hands {
                     ok = false;
                     break;
                 }
+                // It moved while the pointer flew: found again, once.
+                Step::Failed(e) if e.contains(exec::MOVED) && p.named && !again.contains(&l.number) => {
+                    trace::note(L::Hands, L::Hands, "thứ cần bấm vừa dời chỗ, tìm lại một lần", &e);
+                    again.push(l.number);
+                    let (number, source) = (l.number, l.source.clone());
+                    todo.retain(|t| !matches!(t, Todo::Ready(q) if q.line.number == number));
+                    todo.push_front(Todo::Later { number, source });
+                    std::thread::sleep(Duration::from_millis(150));
+                }
                 Step::Failed(e) => {
                     out.push(format!(
                         "✗ dòng {} ({}): {e}. Các dòng sau chưa làm.",
@@ -1902,39 +2032,12 @@ impl Hands {
         if state::control() == Control::Paused {
             state::set_control(Control::Idle);
         }
-        // Look again once the screen shows what the act did.
+        // The new picture goes with the result: wait for it a moment.
         if let Some(s) = &self.s {
-            s.wait_screen_after_action(Duration::from_millis(1500));
+            s.wait_screen_after_action(Duration::from_millis(300));
         }
         let before = self.dialog.take();
         let open = self.dialog_in_front();
-        // Yui looks for itself whether it worked. A drawing measured on the
-        // app's own frame needs no look.
-        if ok && (effect || unsure) && !expect.trim().is_empty() {
-            let blocked = open
-                .as_ref()
-                .filter(|d| d.alert && (!dialog::about_dialog(expect) || dialog::wants_gone(expect)));
-            let said = if let Some(d) = blocked {
-                self.misses += 1;
-                Some((
-                    format!(
-                        "✗ kiểm tra lại: CHƯA đạt \"{}\": hộp thoại \"{}\" đang chặn",
-                        expect.trim(),
-                        d.title
-                    ),
-                    false,
-                ))
-            } else if open.is_none() && before.is_some() && dialog::wants_gone(expect) {
-                self.misses = 0;
-                Some(("kiểm tra lại: đạt (hộp thoại đã đóng)".to_string(), true))
-            } else {
-                self.look_back(expect)
-            };
-            if let Some(why) = said {
-                out.push(why.0);
-                ok = why.1;
-            }
-        }
         match (&open, before) {
             (Some(d), _) => out.push(d.note()),
             (None, Some(t)) => out.push(format!("hộp thoại \"{t}\" đã đóng")),
@@ -1974,31 +2077,6 @@ impl Hands {
         self.names.free(MEASURE_WAIT);
         let n = self.names.ask(w, None, None, MEASURE_WAIT).unwrap_or_default();
         Some(dialog::read(&focus::title(w), &n.nodes))
-    }
-
-    /// Whether what the act was for is true on screen now: a line for the
-    /// result, and false when it clearly is not. None when it cannot look.
-    fn look_back(&mut self, expect: &str) -> Option<(String, bool)> {
-        let (a, why) = self
-            .ask_screen(&format!("Is this true on the screen now: {}", expect.trim()))
-            .ok()?;
-        match a.as_str() {
-            "yes" => {
-                self.misses = 0;
-                Some((format!("kiểm tra lại: đạt ({why})"), true))
-            }
-            "no" => {
-                self.misses += 1;
-                let mut t = format!("✗ kiểm tra lại: CHƯA đạt \"{}\": {why}", expect.trim());
-                if self.misses >= 2 {
-                    t.push_str(
-                        ". Đã hụt liên tiếp: đừng thử lại cùng một cách. Đổi cách: gọi tên thứ đó cho rõ hơn, dùng phím tắt, đi đường menu, hoặc giao task; vẫn không được thì nói thật với người dùng",
-                    );
-                }
-                Some((t, false))
-            }
-            _ => Some((format!("kiểm tra lại: chưa chắc ({why}); nhìn khung hình mới"), true)),
-        }
     }
 
     /// Board lines from the model, on the paper's own ruler, as board units
@@ -2048,7 +2126,7 @@ impl Hands {
 
     fn find(&mut self, target: &str) -> (String, bool) {
         self.follow_front();
-        match self.resolve_place(target, None) {
+        match self.resolve_place(target, None, false) {
             Ok(p) => {
                 self.next_t += 1;
                 let id = format!("t{}", self.next_t);
@@ -2147,14 +2225,8 @@ fn hands(
                 }
                 continue;
             }
-            Job::Act {
-                id,
-                name,
-                lines,
-                draw,
-                expect,
-            } => {
-                let (r, ok, img) = h.act(&lines, draw, &expect);
+            Job::Act { id, name, lines, draw } => {
+                let (r, ok, img) = h.act(&lines, draw);
                 done(id, &name, (r, ok), img)
             }
             Job::Find { id, target } => {
@@ -2192,7 +2264,7 @@ fn hands(
 /// asked to decide, no microphone opens.
 pub fn hands_once(args: &Args) -> ExitCode {
     let Some(lines) = &args.arg else {
-        eprintln!("yui hands \"<dòng lệnh; nhiều dòng cách nhau bằng | >\" [--draw] [--target TÊN]");
+        eprintln!("yui hands \"<dòng lệnh; nhiều dòng cách nhau bằng // >\" [--draw] [--target TÊN]");
         return ExitCode::from(3);
     };
     let brain = match (exec::init(), Gemini::from_env()) {
@@ -2223,11 +2295,7 @@ pub fn hands_once(args: &Args) -> ExitCode {
     );
     let _ = h.aim(target);
     let t = Instant::now();
-    let (said, ok, _) = h.act(
-        &lines.replace('|', "\n"),
-        args.draw,
-        args.expect.as_deref().unwrap_or(""),
-    );
+    let (said, ok, _) = h.act(&lines.replace("//", "\n"), args.draw);
     for m in rx.try_iter() {
         if let FromHands::Screen(n) = m {
             println!("{n}");
@@ -2727,8 +2795,12 @@ pub fn main(args: &Args) -> ExitCode {
 
     // Tools.
     let mut queue: VecDeque<Waiting> = VecDeque::new();
-    // The last act did what it should.
-    let mut last_ok = true;
+    let mut last_run: Option<LastAct> = None;
+    // Counts what the user asked: a call answers the words before it.
+    let mut words = 0u64;
+    // The act under way: its lines, and the words it answers.
+    let mut act_lines = String::new();
+    let mut act_words = 0u64;
     let mut busy: Option<(ToolCall, Instant, bool)> = None;
     let mut last_act = Instant::now() - AFTER_ACT;
     let mut task: Option<Task> = None;
@@ -2862,6 +2934,7 @@ pub fn main(args: &Args) -> ExitCode {
                     // A new request: Yui has not acted on it yet.
                     called_in_turn = false;
                     nudged = false;
+                    words += 1;
                     // Typing this request is not "the user took over".
                     yui_win::hook::forget_touch();
                     trace::next_turn();
@@ -3253,6 +3326,7 @@ pub fn main(args: &Args) -> ExitCode {
                             words_in = false;
                             awaiting = true;
                             if !heard.is_empty() {
+                                words += 1;
                                 finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                             }
                             heard_open = true;
@@ -3341,7 +3415,12 @@ pub fn main(args: &Args) -> ExitCode {
                     let forgotten = busy.as_ref().is_some_and(|(_, _, gone)| *gone);
                     busy = None;
                     if name == "act" {
-                        last_ok = ok;
+                        last_run = Some(LastAct {
+                            lines: act_lines.clone(),
+                            result: result.clone(),
+                            ok,
+                            words: act_words,
+                        });
                     }
                     last_act = Instant::now();
                     trace::hop(
@@ -3481,17 +3560,34 @@ pub fn main(args: &Args) -> ExitCode {
         if busy.is_none()
             && let Some(w) = queue.pop_front()
         {
-            if let Some(why) = w.stale(last_ok) {
-                let body = json!({
-                    "result": format!("BỎ, chưa làm dòng nào: {why}. Nhìn hình mới, rồi gọi lại nếu vẫn cần"),
-                    "ok": false,
-                });
-                trace::note(
-                    L::Core,
-                    L::Live,
-                    "bỏ lệnh cũ trong hàng",
-                    &format!("{} {}: {why}", w.call.name, w.call.args),
-                );
+            let body = match w.fate(last_run.as_ref()) {
+                Fate::Run => None,
+                Fate::Done(r) => {
+                    trace::note(
+                        L::Core,
+                        L::Live,
+                        "lệnh lặp: trả lại biên nhận, không làm lại",
+                        &w.call.args.to_string(),
+                    );
+                    Some(json!({
+                        "result": format!("ĐÃ LÀM RỒI, không làm lại lần nữa. Kết quả lúc nãy:\n{r}"),
+                        "ok": true,
+                    }))
+                }
+                Fate::Old(why) => {
+                    trace::note(
+                        L::Core,
+                        L::Live,
+                        "bỏ lệnh cũ trong hàng",
+                        &format!("{}: {why}", w.call.args),
+                    );
+                    Some(json!({
+                        "result": format!("BỎ, chưa làm dòng nào: {why}. Gọi lại với tên của thứ cần làm, ví dụ type @\"ô B2\" \"...\""),
+                        "ok": false,
+                    }))
+                }
+            };
+            if let Some(body) = body {
                 last_frame_seq = 0;
                 if let Some(c) = &mut conn {
                     let _ = c.live.send(realtime::tool_response(
@@ -3503,6 +3599,10 @@ pub fn main(args: &Args) -> ExitCode {
                 }
                 continue;
             }
+            if w.call.name == "act" {
+                act_lines = w.call.arg("lines");
+                act_words = w.words;
+            }
             let call = w.call;
             let job = match call.name.as_str() {
                 "act" | "draw" => Job::Act {
@@ -3510,7 +3610,6 @@ pub fn main(args: &Args) -> ExitCode {
                     name: call.name.clone(),
                     lines: call.arg("lines"),
                     draw: call.name == "draw",
-                    expect: call.arg("expect"),
                 },
                 "board" => {
                     pending_board = None;
@@ -3641,6 +3740,7 @@ pub fn main(args: &Args) -> ExitCode {
                 AgentEvent::Said(t) => {
                     // Yui answers: the user's sentence is complete.
                     if !heard.is_empty() && !speaking {
+                        words += 1;
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
                     }
@@ -3708,6 +3808,7 @@ pub fn main(args: &Args) -> ExitCode {
                     }
                     turn_said.clear();
                     if !heard.is_empty() && !speaking {
+                        words += 1;
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
                     }
@@ -3731,6 +3832,7 @@ pub fn main(args: &Args) -> ExitCode {
                         &call.args.to_string(),
                     );
                     if !heard.is_empty() && !speaking {
+                        words += 1;
                         finish_heard(&mut heard, &out, &mut request, &remember, &mut prior_user);
                         heard_open = false;
                     }
@@ -3766,7 +3868,7 @@ pub fn main(args: &Args) -> ExitCode {
                             } else {
                                 queue.push_back(Waiting {
                                     behind: busy.is_some() || !queue.is_empty(),
-                                    since: Instant::now(),
+                                    words,
                                     call,
                                 });
                             }
@@ -3776,7 +3878,7 @@ pub fn main(args: &Args) -> ExitCode {
                             if op == "draw" {
                                 queue.push_back(Waiting {
                                     behind: busy.is_some() || !queue.is_empty(),
-                                    since: Instant::now(),
+                                    words,
                                     call,
                                 });
                             } else {
@@ -4166,25 +4268,58 @@ struct Waiting {
     call: ToolCall,
     /// Written while another call was still under way.
     behind: bool,
-    since: Instant,
+    /// Which words of the user it answers.
+    words: u64,
+}
+
+/// The last act that ran.
+struct LastAct {
+    lines: String,
+    result: String,
+    ok: bool,
+    words: u64,
+}
+
+enum Fate {
+    Run,
+    /// The very thing was done while this waited: its receipt.
+    Done(String),
+    /// Written for a picture that is gone.
+    Old(&'static str),
+}
+
+/// The lines of an act, to see whether two are the same.
+fn same_lines(a: &str, b: &str) -> bool {
+    let plain = |s: &str| {
+        s.lines()
+            .filter_map(|l| tidy::tidy(l).ok())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let a = plain(a);
+    !a.is_empty() && a == plain(b)
 }
 
 impl Waiting {
-    /// Why it must not run any more: it was written from a picture that the
-    /// calls before it have changed. Lines that name what they act on find
-    /// it again by themselves; bare numbers and keys do not.
-    fn stale(&self, last_ok: bool) -> Option<&'static str> {
-        if !self.behind || self.call.name != "act" {
-            return None;
+    /// Things called by name are looked up when their turn comes, however
+    /// long that took. Only bare numbers and keys belong to the picture they
+    /// were written from.
+    fn fate(&self, last: Option<&LastAct>) -> Fate {
+        let Some(last) = last.filter(|_| self.behind && self.call.name == "act") else {
+            return Fate::Run;
+        };
+        let lines = self.call.arg("lines");
+        if last.ok && last.words == self.words && same_lines(&lines, &last.lines) {
+            return Fate::Done(last.result.clone());
         }
-        if !last_ok {
-            return Some("lệnh ngay trước nó hỏng");
+        if tidy::blind(&lines) && last.words == self.words {
+            return Fate::Old(if last.ok {
+                "nó chỉ chỗ bằng số hoặc gõ phím theo hình cũ, lệnh trước vừa đổi màn hình"
+            } else {
+                "nó gõ phím hoặc chỉ chỗ bằng số nối theo một lệnh vừa hỏng"
+            });
         }
-        if self.since.elapsed() > CALL_OLD {
-            return Some("nó đợi quá lâu, màn hình đã khác lúc viết");
-        }
-        tidy::blind(&self.call.arg("lines"))
-            .then_some("nó chỉ chỗ bằng số hoặc gõ phím theo hình cũ, lệnh trước vừa đổi màn hình")
+        Fate::Run
     }
 }
 

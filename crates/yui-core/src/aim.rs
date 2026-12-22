@@ -364,10 +364,62 @@ pub fn address(name: &str) -> Option<(i32, i32)> {
     Some((c, row.parse().ok().filter(|r| *r > 0)?))
 }
 
+/// (column, row), both from 1, as "B20".
+pub fn cell_name(mut col: i32, row: i32) -> String {
+    let mut s = String::new();
+    while col > 0 {
+        s.insert(0, (b'A' + ((col - 1) % 26) as u8) as char);
+        col = (col - 1) / 26;
+    }
+    format!("{s}{row}")
+}
+
+/// Things that answer the name equally well, best first: with one it is
+/// clear which is meant, with more the user or the model has to say.
+pub fn equals(a: &Ask, nodes: &[Node]) -> Vec<usize> {
+    let mut hits: Vec<(i32, usize)> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !container(n.role))
+        .map(|(i, n)| (score(a, n), i))
+        .filter(|(s, _)| *s >= ENOUGH)
+        .collect();
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    let Some(&(top, _)) = hits.first() else {
+        return Vec::new();
+    };
+    let mut out: Vec<usize> = Vec::new();
+    for (s, i) in hits {
+        if top - s < LEAD && !out.iter().any(|&o| same_spot(nodes[o].rect, nodes[i].rect)) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Names that share words with the one asked for, the closest first. They
+/// tell a thing that is gone from one the app never names: "Blank workbook"
+/// next to "Workbook views" is gone, "bánh răng" next to nothing is an icon.
+pub fn near_names(a: &Ask, nodes: &[Node]) -> Vec<String> {
+    let want: Vec<String> = words(&a.name).into_iter().filter(|w| w.len() > 1).collect();
+    let mut v: Vec<(usize, &str)> = nodes
+        .iter()
+        .filter(|n| !container(n.role))
+        .filter_map(|n| {
+            let have = words(&n.name);
+            let k = want.iter().filter(|w| have.contains(w)).count();
+            (k > 0).then_some((k, n.name.as_str()))
+        })
+        .collect();
+    v.sort_by_key(|x| (std::cmp::Reverse(x.0), x.1.len()));
+    v.dedup_by(|a, b| a.1 == b.1);
+    v.into_iter().take(4).map(|x| x.1.chars().take(40).collect()).collect()
+}
+
 /// The cell at an address, in any app that shows a grid: by the name the
 /// app gives it, else by its row and column. Some grids count their header
 /// row and column (then row 0 is named A, B, C), some do not.
-fn cell(name: &str, nodes: &[Node]) -> Option<usize> {
+pub fn cell(name: &str, nodes: &[Node]) -> Option<usize> {
     let (c, r) = address(name)?;
     let cells = || nodes.iter().enumerate().filter(|(_, n)| n.grid.is_some());
     let plain = name.trim().replace('$', "");
@@ -724,6 +776,22 @@ mod tests {
         let list = [c("a.txt", 0, 0), c("3 KB", 0, 1), c("b.txt", 1, 0), c("9 KB", 1, 1)];
         assert_eq!(pick(&ask("ô B2"), &list), Some(3));
         assert_eq!(pick(&ask("ô D9"), &list), None);
+    }
+
+    #[test]
+    fn a_name_that_is_gone_is_told_with_its_neighbours() {
+        assert_eq!((cell_name(1, 1), cell_name(28, 20)), ("A1".into(), "AB20".into()));
+        assert_eq!(address(&cell_name(703, 7)), Some((703, 7)));
+        let now = [
+            n(role::BUTTON, "Workbook Views", 0, 0, 40, 20),
+            n(role::BUTTON, "Save", 50, 0, 40, 20),
+            n(role::BUTTON, "Mở", 0, 100, 40, 20),
+            n(role::BUTTON, "Mở", 0, 300, 40, 20),
+        ];
+        assert_eq!(near_names(&ask("Blank workbook"), &now), ["Workbook Views"]);
+        assert!(near_names(&ask("icon bánh răng"), &now).is_empty());
+        assert_eq!(equals(&ask("nút Mở"), &now), [2, 3]);
+        assert_eq!(equals(&ask("nút Save"), &now), [1]);
     }
 
     #[test]

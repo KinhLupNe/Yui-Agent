@@ -230,6 +230,8 @@ mod bench {
             lines: vec![(100 + 300 * i, 100, 200, 30)],
             name: "x".into(),
             how: anchor::How::Name,
+            role: 0,
+            cell: false,
         };
         // As the hands read a line, names taken as found.
         let good = |l: &str, draw: bool| -> Result<(), String> {

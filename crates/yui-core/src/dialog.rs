@@ -1,7 +1,7 @@
 //! A dialog in the way: what it says and which buttons it has, told to the
 //! model instead of "Windows refused". Pure: `yui-win` reads the window.
 
-use crate::aim::{self, Node};
+use crate::aim::Node;
 use crate::fastpath::fold;
 use crate::table::role;
 
@@ -74,38 +74,6 @@ impl Dialog {
     }
 }
 
-fn has_word(expect: &str, words: &[&str]) -> bool {
-    let e = format!(" {} ", aim::plain(expect));
-    words.iter().any(|w| e.contains(&format!(" {w} ")))
-}
-
-/// The expectation is about a dialog or a message.
-pub fn about_dialog(expect: &str) -> bool {
-    has_word(
-        expect,
-        &["hop thoai", "thong bao", "canh bao", "dialog", "popup", "message"],
-    )
-}
-
-/// ... and says it is no longer there.
-pub fn wants_gone(expect: &str) -> bool {
-    about_dialog(expect)
-        && has_word(
-            expect,
-            &[
-                "dong",
-                "bien mat",
-                "mat",
-                "tat",
-                "khong con",
-                "het",
-                "closed",
-                "gone",
-                "disappeared",
-            ],
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,14 +113,5 @@ mod tests {
         // Something to fill in is work, not an obstacle.
         assert!(!read("Lưu thành", &[n(role::EDIT, "Tên tệp"), n(role::BUTTON, "Lưu")]).alert);
         assert_eq!(read("Tin", &[n(role::BUTTON, "Close")]).buttons, ["Close"]);
-    }
-
-    #[test]
-    fn what_an_expectation_says_of_dialogs() {
-        assert!(wants_gone("Hộp thoại lỗi đã biến mất"));
-        assert!(wants_gone("Hộp thoại lỗi đã đóng"));
-        assert!(!wants_gone("Hộp thoại Lưu thành đang mở"));
-        assert!(about_dialog("Hộp thoại Lưu thành đang mở"));
-        assert!(!about_dialog("Ô A1 có chữ Sản phẩm"));
     }
 }

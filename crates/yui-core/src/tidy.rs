@@ -145,7 +145,7 @@ pub fn blind(lines: &str) -> bool {
         let verb = l.split_whitespace().next().unwrap_or("").to_lowercase();
         matches!(
             verb.as_str(),
-            "click" | "double" | "right" | "move" | "drag" | "scroll" | "press" | "type" | "down" | "up"
+            "click" | "double" | "right" | "move" | "drag" | "scroll" | "press" | "type" | "fill" | "down" | "up"
         ) && !l.contains("@\"")
     })
 }

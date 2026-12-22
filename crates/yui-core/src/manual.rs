@@ -244,6 +244,8 @@ mod tests {
             lines: vec![(100, 100, 200, 30)],
             name: "x".into(),
             how: anchor::How::Name,
+            role: 0,
+            cell: false,
         };
         for (c, draw) in ACT.iter().map(|c| (c, false)).chain(DRAW.iter().map(|c| (c, true))) {
             let l = tidy::tidy(c.example).unwrap();

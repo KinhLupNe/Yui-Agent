@@ -80,7 +80,6 @@ struct Args {
     draw: bool,
     turns: bool,
     no_mic: bool,
-    expect: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -93,7 +92,6 @@ fn parse_args() -> Result<Args, String> {
             "--draw" => a.draw = true,
             "--turns" => a.turns = true,
             "--no-mic" => a.no_mic = true,
-            "--expect" => a.expect = Some(val("--expect")?),
             "--target" => a.target = Some(val("--target")?),
             "--hwnd" => {
                 let v = val("--hwnd")?;

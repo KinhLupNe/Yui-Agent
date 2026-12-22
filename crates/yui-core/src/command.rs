@@ -80,6 +80,10 @@ pub enum Command {
         target: Option<u32>,
         text: String,
     },
+    /// Cells from the pointer's cell on: one text per cell, row by row.
+    Fill {
+        rows: Vec<Vec<String>>,
+    },
     Press {
         chord: Chord,
     },
@@ -141,6 +145,7 @@ impl Command {
             Command::Drag { .. } => "drag",
             Command::Scroll { .. } => "scroll",
             Command::Type { .. } => "type",
+            Command::Fill { .. } => "fill",
             Command::Press { .. } => "press",
             Command::Wait { .. } | Command::WaitUser { .. } => "wait",
             Command::Open { .. } => "open",
@@ -224,6 +229,13 @@ impl fmt::Display for Command {
                 Some(t) => write!(f, "scroll {t} {notches}"),
                 None => write!(f, "scroll {notches}"),
             },
+            Command::Fill { rows } => {
+                write!(f, "fill")?;
+                for r in rows {
+                    write!(f, " {}", quote(&r.join(" | ")))?;
+                }
+                Ok(())
+            }
             Command::Type { target, text } => match target {
                 Some(n) => write!(f, "type #{n} {}", quote(text)),
                 None => write!(f, "type {}", quote(text)),
@@ -257,6 +269,8 @@ pub const MAX_WAIT_MS: u32 = 60_000;
 pub const MAX_SCROLL: i32 = 50;
 /// The longest `type` text, in characters.
 pub const MAX_TYPE_CHARS: usize = 5_000;
+/// Most cells one `fill` may write.
+pub const MAX_FILL_CELLS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -374,6 +388,24 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             let text = a.string("type")?;
             check_type_text(&text)?;
             Command::Type { target, text }
+        }
+        "fill" => {
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while let Some(Tok::Str(r)) = a.peek() {
+                rows.push(r.split('|').map(|c| c.trim().to_string()).collect());
+                a.pos += 1;
+            }
+            if rows.is_empty() {
+                return Err("fill: thiếu dữ liệu; mỗi hàng một chuỗi, các ô cách nhau bằng |".into());
+            }
+            let cells: usize = rows.iter().map(Vec::len).sum();
+            if cells > MAX_FILL_CELLS {
+                return Err(format!("fill: tối đa {MAX_FILL_CELLS} ô mỗi lần, chia ra nhiều lần"));
+            }
+            for c in rows.iter().flatten().filter(|c| !c.is_empty()) {
+                check_type_text(c)?;
+            }
+            Command::Fill { rows }
         }
         "press" => {
             let Some(w) = a.opt_word() else {
@@ -712,6 +744,17 @@ mod tests {
 
     fn bad(s: &str) -> String {
         parse_line(s).expect_err(s)
+    }
+
+    #[test]
+    fn fill_reads_rows_of_cells() {
+        let c = parse_line("fill \"Tên | Giá\" \"Táo | 20000\" \"Cam | \"").unwrap();
+        let Command::Fill { rows } = &c else { panic!("{c}") };
+        assert_eq!(rows[1], ["Táo", "20000"]);
+        assert_eq!(rows[2], ["Cam", ""]);
+        assert_eq!(parse_line(&c.to_string()).unwrap(), c);
+        assert!(parse_line("fill").is_err());
+        assert!(c.has_effect());
     }
 
     #[test]

@@ -201,7 +201,7 @@ pub fn hint(line: &str) -> (String, Option<(f64, f64)>) {
     let verb = line.split_whitespace().next().unwrap_or("").to_lowercase();
     let rs = refs(line);
     let [r] = &rs[..] else { return same() };
-    if !matches!(verb.as_str(), "click" | "move" | "type" | "scroll") {
+    if !matches!(verb.as_str(), "click" | "move" | "type" | "fill" | "scroll") {
         return same();
     }
     let after = line[r.end..].trim_start();

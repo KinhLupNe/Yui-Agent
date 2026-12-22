@@ -377,19 +377,6 @@ pub fn clean(text: &str) -> String {
     t.trim_end_matches(['.', '。']).trim().to_string()
 }
 
-fn fold(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        // "huỷ" and "hủy" are the same word.
-        .replace('ủ', "u")
-        .replace('ỷ', "y")
-}
-
 fn stop_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
