@@ -1,0 +1,42 @@
+// chú mèo cam cuộn mình ấm áp, đôi mắt tròn xoe sáng ngời; hướng sáng từ trên trái; màu cam hổ泊, kem, xanh ngọc, nâu trầm
+paper #FAF4EC
+path "nền/mảng sáng" "M 100 120 C 300 40 700 40 900 120 C 960 300 940 480 880 540 C 700 600 300 600 120 540 C 60 460 50 250 100 120 Z" wash #F4E8D8 alpha 0.7 under "mèo/thân"
+path "nền/thảm" "M 200 510 C 340 450 660 450 800 510 C 860 540 820 585 730 595 C 500 615 300 615 230 590 C 160 555 160 530 200 510 Z" fill #D9A07A #B87953 90 round ink #502A18 3.5 under "mèo/thân"
+many "nền/tua thảm" "feather" along "M 200 510 C 340 450 660 450 800 510" count 18 size 26 turn -90 -90 vary 0.3 ink #7A4328 2.5 under "mèo/thân"
+path "mèo/bóng" "M 310 520 C 440 495 610 495 690 520 C 630 550 410 550 310 520 Z" fill #3D1E12 alpha 0.3 soft 10 under "mèo/thân"
+body "mèo/đuôi" "640,490,34 680,435,30 665,370,26 615,350,22" blend 22 fill #E68535 #A84614 60 round ink #3D1E12 4 under "mèo/thân"
+many "mèo/vằn đuôi" "feather" along "M 640 490 C 690 435 665 370" count 5 size 46 28 turn 90 90 vary 0.2 fill #8C320C alpha 0.75 in "mèo/đuôi"
+body "mèo/thân" "520,440,88 475,355,96 445,265,82 430,190,92" blend 36 fill #E88E3C #B85819 75 round ink #3D1E12 5
+body "mèo/đùi" "550,440,78 565,490,46" blend 25 fill #D67A2A #A64713 60 round ink #3D1E12 3.5 in "mèo/thân"
+path "mèo/chân trước trái" "M 395 330 C 395 400 385 470 385 510 C 385 524 415 528 425 510 C 430 470 430 400 425 340 Z" fill #FFFDF8 #EBDBC8 90 round ink #3D1E12 3.5 on "mèo/thân"
+path "mèo/chân trước phải" "M 460 330 C 465 400 470 470 475 510 C 480 526 510 522 500 510 C 490 470 480 400 470 340 Z" fill #E88E3C #B85819 90 round ink #3D1E12 3.5 on "mèo/thân"
+path "mèo/yếm kem" "M 375 220 C 430 240 470 240 495 220 C 515 310 485 450 430 470 C 365 450 355 310 375 220 Z" fill #FFFBF4 alpha 0.95 soft 9 in "mèo/thân"
+many "mèo/vằn lưng" "blade" along "M 495 250 C 545 320 565 410" count 7 size 58 42 turn -40 -10 vary 0.3 fill #8C320C alpha 0.7 soft 2 in "mèo/thân"
+body "mèo/tai trái" "365,125,24 345,80,12" blend 15 fill #D67A2A #A64713 0 round ink #3D1E12 4 on "mèo/thân"
+path "mèo/trong tai trái" "M 375 135 L 350 90 L 345 140 Z" fill #F4A5B7 soft 3 in "mèo/tai trái"
+body "mèo/tai phải" "495,125,24 515,80,12" blend 15 fill #D67A2A #A64713 0 round ink #3D1E12 4 on "mèo/thân"
+path "mèo/trong tai phải" "M 485 135 L 510 90 L 515 140 Z" fill #F4A5B7 soft 3 in "mèo/tai phải"
+path "mèo/mõm" "M 395 195 C 395 222 430 228 430 205 C 430 228 465 222 465 195 C 465 180 395 180 395 195 Z" fill #FFFBF4 round ink #3D1E12 2 on "mèo/thân"
+path "mèo/mũi" "M 421 190 L 439 190 L 430 200 Z" fill #E8808A ink #3D1E12 2 on "mèo/mõm"
+path "mèo/miệng" "M 430 200 L 430 208 M 412 212 C 422 216 430 210 430 208 C 430 210 438 216 448 212" ink #3D1E12 2.5 on "mèo/mõm"
+many "mèo/vằn trán" "feather" along "M 430 115 L 430 155" count 3 size 32 20 turn 90 90 vary 0.2 fill #8C320C alpha 0.75 in "mèo/thân"
+eye "mèo/mắt trái" 382,168 17 iris #6EB859 look 1,1 lid #3D1E12
+eye "mèo/mắt phải" 478,168 17 iris #6EB859 look -1,1 lid #3D1E12
+many "mèo/ria trái" "blade" along "M 390 202 L 300 190" count 3 size 95 turn 0 vary 0.15 ink #FFFDF8 2.5
+many "mèo/ria phải" "blade" along "M 470 202 L 560 190" count 3 size 95 turn 0 vary 0.15 ink #FFFDF8 2.5
+body "nền/cuộn len" "250,515,34" fill #E25864 #B3323D 45 round ink #3D1E12 3.5 on "nền/thảm"
+many "nền/vằn len" "drop" along "M 230 515 C 250 495 270 525" count 5 size 30 turn 45 vary 0.3 ink #FF9EAA 2.5 in "nền/cuộn len"
+path "nền/sợi len" "M 275 530 C 310 560 350 540 380 515" ink #E25864 3.5 brush marker edge #3D1E12 1.5 on "nền/thảm"
+=== nhìn lại
+// 1. Ria mèo bị biến dạng thành dải lá cong lơ lửng do dùng 'many blade'; cần thay bằng các nét ria mảnh, tự nhiên xuất phát từ mõm.
+// 2. Thân và đuôi mèo còn mảng màu phẳng, thiếu vằn tabby đặc trưng của mèo cam.
+// 3. Hai bàn chân trước trơn nốt, thiếu nét chia ngón chân.
+// 4. Cuộn len trơn nhẵn, cần thêm các đường sợi len quấn quanh cho sinh động.
+
+path "mèo/ria trái" "M 392 202 C 340 196 280 200 220 212 M 392 207 C 340 210 285 222 230 238 M 392 212 C 345 220 300 238 250 258" ink #FFFDF8 2.5 brush ink on "mèo/mõm"
+path "mèo/ria phải" "M 468 202 C 520 196 580 200 640 212 M 468 207 C 520 210 575 222 630 238 M 468 212 C 515 220 560 238 610 258" ink #FFFDF8 2.5 brush ink on "mèo/mõm"
+many "mèo/vằn đuôi" "feather" along "M 665 425 C 650 375 620 345 605 335" count 4 size 28 18 turn 85 85 rows 1 gap 0 vary 0.20 fill #8C320C alpha 0.75 soft 2 in "mèo/đuôi"
+many "mèo/vằn hông" "feather" along "M 535 340 C 565 400 550 460 535 480" count 4 size 50 32 turn -15 -15 rows 1 gap 0 vary 0.25 fill #8C320C alpha 0.70 soft 3 in "mèo/thân"
+path "mèo/móng chân trái" "M 397 508 L 397 522 M 412 508 L 412 524" ink #3D1E12 2 on "mèo/chân trước trái"
+path "mèo/móng chân phải" "M 483 508 L 483 522 M 495 508 L 495 520" ink #3D1E12 2 on "mèo/chân trước phải"
+many "nền/vòng len" "tile" along "M 224 515 C 240 488 268 488 276 515 C 265 540 238 540 224 515" count 6 size 32 26 turn 40 40 rows 1 gap 0 vary 0.30 ink #9E2631 2 in "nền/cuộn len"

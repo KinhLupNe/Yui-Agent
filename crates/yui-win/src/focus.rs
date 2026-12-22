@@ -14,8 +14,8 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetClipCursor,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    BringWindowToTop, EnumWindows, FindWindowW, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor, GetClassNameW,
+    GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_NULL, WindowFromPoint,
 };
@@ -69,6 +69,14 @@ pub fn window_at(x: i32, y: i32) -> Win {
 }
 
 /// Whether the window is shown (and not minimized).
+/// The window a dialog or a menu belongs to, all the way up; an ordinary
+/// window is its own.
+pub fn root_of(w: Win) -> Win {
+    // SAFETY: a plain query on a window handle.
+    let r = Win::from(unsafe { GetAncestor(w.hwnd(), GA_ROOTOWNER) });
+    if r.is_null() { w } else { r }
+}
+
 pub fn visible(w: Win) -> bool {
     // SAFETY: plain queries; any value is safe to pass.
     exists(w) && unsafe { IsWindowVisible(w.hwnd()).as_bool() && !IsIconic(w.hwnd()).as_bool() }
@@ -171,7 +179,7 @@ pub fn check_access(w: Win) -> Result<(), String> {
     };
     if elevated {
         return Err(format!(
-            "cửa sổ \"{}\" chạy quyền Admin/UAC, Yui (quyền thường) không gửi input vào được",
+            "cửa sổ \"{}\" chạy quyền quản trị nên Yui không bấm hay gõ vào được. Nói với người dùng và nhờ họ tự làm bước này",
             title(w)
         ));
     }
@@ -325,7 +333,11 @@ pub fn focus(w: Win) -> Result<(), String> {
     if foreground() == w {
         Ok(())
     } else {
-        Err(format!("không đưa được \"{}\" lên trước, Windows từ chối", title(w)))
+        Err(format!(
+            "không đưa được \"{}\" lên trước (đang có \"{}\" ở trên); xử lý cửa sổ ở trên trước rồi gọi lại",
+            title(w),
+            title(foreground())
+        ))
     }
 }
 

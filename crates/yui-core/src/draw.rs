@@ -3,6 +3,8 @@
 //! ```text
 //! box #N ["nhãn"] | box X Y W H ["nhãn"]    frame a target (prefer #N)
 //! circle X Y R                              a circle
+//! circle X Y W H ["nhãn"]                   an oval around that box
+//! highlight X Y W H                         highlighter over exactly that box
 //! line X1 Y1 X2 Y2                          a straight line
 //! arrow X1 Y1 X2 Y2 ["nhãn"]                a curved arrow to the second point
 //! step K X Y ["nhãn"]                       numbered step badge
@@ -32,6 +34,8 @@
 use std::fmt;
 
 use crate::art::{Canvas, Rgba};
+use crate::note::{self, Area, Lay};
+use crate::pic;
 
 /// Most shapes on screen at once (design 7.2, `draw_limit`).
 pub const MAX_SHAPES: usize = 24;
@@ -167,6 +171,25 @@ pub enum Shape {
         label: Option<String>,
         color: Option<String>,
     },
+    /// `circle X Y W H`: a hand-drawn oval around a box on the image (the
+    /// real frame of a thing found by name: a wide title, a button).
+    Ring {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        label: Option<String>,
+        color: Option<String>,
+    },
+    /// `highlight X Y W H`: highlighter ink over exactly that box, so a line
+    /// of text is covered top to bottom whatever its size.
+    Highlight {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        color: Option<String>,
+    },
     Line {
         x1: i32,
         y1: i32,
@@ -244,6 +267,22 @@ pub enum Shape {
         text: String,
         color: Option<String>,
     },
+    /// `note X Y W H ["text"]`: words about the thing with that frame, set
+    /// where they hide nothing, and a curved line to its edge
+    /// ([`crate::note`]).
+    Note {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        text: Option<String>,
+        color: Option<String>,
+        /// Where it was put; chosen when it goes on the screen.
+        lay: Option<Lay>,
+    },
+    /// Curves with a colour inside and ink on them: a named part of a
+    /// picture ([`crate::pic`]).
+    Path(Box<pic::Path>),
 }
 
 /// Editing what is drawn (design 7.3): erase by sweeping, pick with a
@@ -261,6 +300,10 @@ pub enum Edit {
         x: i32,
         y: i32,
     },
+    /// Move, scale, turn or drop every part of a named thing.
+    Group(pic::Group),
+    /// The colour of the paper (a board has one, the screen does not).
+    Paper(String),
 }
 
 impl fmt::Display for Edit {
@@ -283,6 +326,8 @@ impl fmt::Display for Edit {
             Edit::Copy => write!(f, "copy"),
             Edit::Cut => write!(f, "cut"),
             Edit::Paste { x, y } => write!(f, "paste {x} {y}"),
+            Edit::Group(g) => write!(f, "{g}"),
+            Edit::Paper(c) => write!(f, "paper {c}"),
         }
     }
 }
@@ -300,6 +345,16 @@ impl Edit {
             Edit::Paste { x, y } => {
                 let (x, y) = p((*x, *y));
                 Edit::Paste { x, y }
+            }
+            Edit::Group(pic::Group {
+                name,
+                op: pic::Op::Move(x, y),
+            }) => {
+                let ((ox, oy), (tx, ty)) = (f(0.0, 0.0), f(*x, *y));
+                Edit::Group(pic::Group {
+                    name: name.clone(),
+                    op: pic::Op::Move(tx - ox, ty - oy),
+                })
             }
             e => e.clone(),
         }
@@ -384,7 +439,8 @@ impl Shape {
     pub fn verb(&self) -> &'static str {
         match self {
             Shape::Box { .. } => "box",
-            Shape::Circle { .. } | Shape::Oval { .. } => "circle",
+            Shape::Circle { .. } | Shape::Oval { .. } | Shape::Ring { .. } => "circle",
+            Shape::Highlight { .. } => "highlight",
             Shape::Line { .. } => "line",
             Shape::Arrow { .. } => "arrow",
             Shape::Step { .. } => "step",
@@ -396,6 +452,8 @@ impl Shape {
             Shape::Caption { .. } => "caption",
             Shape::Marker { .. } => "marker",
             Shape::Pin { .. } => "pin",
+            Shape::Note { .. } => "note",
+            Shape::Path(_) => "path",
         }
     }
 
@@ -404,16 +462,29 @@ impl Shape {
     pub fn outline(&self) -> Option<Vec<(f64, f64)>> {
         let f = |v: Vec<(i32, i32)>| v.into_iter().map(|(x, y)| (x as f64, y as f64)).collect();
         Some(match self {
+            Shape::Path(p) => p.outline(),
             Shape::Box {
                 at: Anchor::Rect { x, y, w, h },
                 ..
-            } => f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)]),
+            }
+            | Shape::Highlight { x, y, w, h, .. } => {
+                f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)])
+            }
             Shape::Circle { x, y, r, .. } => (0..=24)
                 .map(|i| {
                     let a = i as f64 / 24.0 * std::f64::consts::TAU;
                     (*x as f64 + *r as f64 * a.cos(), *y as f64 + *r as f64 * a.sin())
                 })
                 .collect(),
+            Shape::Ring { x, y, w, h, .. } => {
+                let (cx, cy) = (*x as f64 + *w as f64 / 2.0, *y as f64 + *h as f64 / 2.0);
+                (0..=24)
+                    .map(|i| {
+                        let a = i as f64 / 24.0 * std::f64::consts::TAU;
+                        (cx + *w as f64 / 2.0 * a.cos(), cy + *h as f64 / 2.0 * a.sin())
+                    })
+                    .collect()
+            }
             Shape::Line { x1, y1, x2, y2, .. } | Shape::Arrow { x1, y1, x2, y2, .. } => f(vec![(*x1, *y1), (*x2, *y2)]),
             Shape::Platter { x1, y1, x2, y2, .. } => {
                 f(vec![(*x1, *y1), (*x2, *y1), (*x2, *y2), (*x1, *y2), (*x1, *y1)])
@@ -428,6 +499,22 @@ impl Shape {
                 let w = w.unwrap_or((text.chars().count() as i32 * 9).max(40));
                 f(vec![(*x, *y), (x + w, *y), (x + w, y + 40), (*x, y + 40), (*x, *y)])
             }
+            // The words and the line, not the thing they are about.
+            Shape::Note { x, y, w, h, lay, .. } => match lay {
+                Some(l) => {
+                    let b = l.words;
+                    let mut v = vec![
+                        (b.x, b.y),
+                        (b.x + b.w, b.y),
+                        (b.x + b.w, b.y + b.h),
+                        (b.x, b.y + b.h),
+                        (b.x, b.y),
+                    ];
+                    v.extend(note::along(&l.line, 12));
+                    v
+                }
+                None => f(vec![(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h), (*x, *y)]),
+            },
             Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
         })
     }
@@ -442,6 +529,8 @@ impl Shape {
                 ..
             }
             | Shape::Circle { x, y, .. }
+            | Shape::Ring { x, y, .. }
+            | Shape::Highlight { x, y, .. }
             | Shape::Step { on: None, x, y, .. }
             | Shape::Label { x, y, .. }
             | Shape::Card { x, y, .. }
@@ -459,6 +548,15 @@ impl Shape {
                 *y1 += dy;
                 *x2 += dx;
                 *y2 += dy;
+            }
+            Shape::Note { x, y, lay, .. } => {
+                *x += dx;
+                *y += dy;
+                *lay = lay.map(|l| l.moved(dx as f64, dy as f64));
+            }
+            Shape::Path(p) => {
+                let a = kurbo::Affine::translate((dx as f64, dy as f64));
+                **p = p.mapped(a, 1.0);
             }
             Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
         }
@@ -517,10 +615,19 @@ impl Shape {
             Shape::Box {
                 at: Anchor::Rect { x, y, w, h },
                 ..
-            } => {
+            }
+            | Shape::Ring { x, y, w, h, .. }
+            | Shape::Highlight { x, y, w, h, .. } => {
                 p(x, y);
                 l(w);
                 l(h);
+            }
+            // Another surface: a place is chosen again there.
+            Shape::Note { x, y, w, h, lay, .. } => {
+                p(x, y);
+                l(w);
+                l(h);
+                *lay = None;
             }
             Shape::Circle { x, y, r, .. } => {
                 p(x, y);
@@ -546,6 +653,12 @@ impl Shape {
                     l(dy);
                 }
             }
+            Shape::Path(q) => {
+                // Straight maps only: where the corners go says it all.
+                let (o, x, y) = (f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0));
+                let a = kurbo::Affine::new([x.0 - o.0, x.1 - o.1, y.0 - o.0, y.1 - o.1, o.0, o.1]);
+                **q = q.mapped(a, k);
+            }
             Shape::Box { .. } | Shape::Oval { .. } | Shape::Step { .. } | Shape::Caption { .. } => return None,
         }
         Some(s)
@@ -565,6 +678,8 @@ impl Shape {
         match self {
             Shape::Box { color, .. }
             | Shape::Circle { color, .. }
+            | Shape::Ring { color, .. }
+            | Shape::Highlight { color, .. }
             | Shape::Oval { color, .. }
             | Shape::Line { color, .. }
             | Shape::Arrow { color, .. }
@@ -574,13 +689,14 @@ impl Shape {
             | Shape::Text { color, .. }
             | Shape::Marker { color, .. }
             | Shape::Pin { color, .. }
+            | Shape::Note { color, .. }
             | Shape::Platter { color, .. } => color.as_deref(),
-            Shape::Card { .. } | Shape::Caption { .. } => None,
+            Shape::Card { .. } | Shape::Caption { .. } | Shape::Path(_) => None,
         }
     }
 
     pub fn color(&self) -> Rgba {
-        let default = if let Shape::Marker { .. } = self {
+        let default = if let Shape::Marker { .. } | Shape::Highlight { .. } = self {
             crate::art::AMBER
         } else {
             crate::art::ACCENT
@@ -602,6 +718,8 @@ impl fmt::Display for Shape {
                 Anchor::Rect { x, y, w, h } => write!(f, "box {x} {y} {w} {h}{}", opt(label)),
             },
             Shape::Circle { x, y, r, .. } => write!(f, "circle {x} {y} {r}"),
+            Shape::Ring { x, y, w, h, label, .. } => write!(f, "circle {x} {y} {w} {h}{}", opt(label)),
+            Shape::Highlight { x, y, w, h, .. } => write!(f, "highlight {x} {y} {w} {h}"),
             Shape::Oval { on, label, .. } => write!(f, "circle #{on}{}", opt(label)),
             Shape::Line { x1, y1, x2, y2, .. } => write!(f, "line {x1} {y1} {x2} {y2}"),
             Shape::Arrow {
@@ -632,6 +750,8 @@ impl fmt::Display for Shape {
                 Ok(())
             }
             Shape::Pin { x, y, text, .. } => write!(f, "pin {x} {y} {}", quote(text)),
+            Shape::Note { x, y, w, h, text, .. } => write!(f, "note {x} {y} {w} {h}{}", opt(text)),
+            Shape::Path(p) => write!(f, "{p}"),
         }?;
         if let Some(c) = self.color_name() {
             write!(f, " {c}")?;
@@ -821,6 +941,49 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
             }
         }
         _ if element.is_some() => return Err(format!("{verb}: chỉ box, circle và step nhận #N")),
+        "circle" if nums.len() == 4 => {
+            let v = need(4)?;
+            if v[2] <= 0 || v[3] <= 0 {
+                return Err("circle: rộng và cao phải lớn hơn 0".into());
+            }
+            Shape::Ring {
+                x: v[0],
+                y: v[1],
+                w: v[2],
+                h: v[3],
+                label,
+                color,
+            }
+        }
+        "note" => {
+            let v = need(4)?;
+            if v[2] <= 0 || v[3] <= 0 {
+                return Err("note: rộng và cao phải lớn hơn 0".into());
+            }
+            Shape::Note {
+                x: v[0],
+                y: v[1],
+                w: v[2],
+                h: v[3],
+                text: label,
+                color,
+                lay: None,
+            }
+        }
+        "highlight" => {
+            no_label(&label)?;
+            let v = need(4)?;
+            if v[2] <= 0 || v[3] <= 0 {
+                return Err("highlight: rộng và cao phải lớn hơn 0".into());
+            }
+            Shape::Highlight {
+                x: v[0],
+                y: v[1],
+                w: v[2],
+                h: v[3],
+                color,
+            }
+        }
         "circle" => {
             no_label(&label)?;
             let v = need(3)?;
@@ -968,8 +1131,21 @@ pub fn parse(verb: &str, args: &[Arg]) -> Result<Shape, String> {
 }
 
 /// Verbs that draw.
-pub const VERBS: [&str; 12] = [
-    "box", "circle", "line", "arrow", "step", "label", "card", "pen", "text", "platter", "marker", "pin",
+pub const VERBS: [&str; 14] = [
+    "note",
+    "box",
+    "circle",
+    "line",
+    "arrow",
+    "step",
+    "label",
+    "card",
+    "pen",
+    "text",
+    "platter",
+    "marker",
+    "pin",
+    "highlight",
 ];
 
 /// How fast a caption is typed out, characters a second.
@@ -1051,7 +1227,26 @@ impl Scene {
     }
 
     /// Add a shape; its id (`@id`), or `draw_limit`.
-    pub fn add(&mut self, shape: Shape, now_ms: f64) -> Result<u32, String> {
+    pub fn add(&mut self, mut shape: Shape, now_ms: f64) -> Result<u32, String> {
+        if let Shape::Path(p) = &mut shape
+            && let Some(to) = p.on.clone()
+            && let Some(q) = self.part(&to)
+        {
+            **p = p.joined(q);
+        }
+        // A part drawn again takes the place of the old one, under and over
+        // the same things.
+        if let Shape::Path(p) = &shape
+            && let Some(old) = self.shapes.iter_mut().find(|o| {
+                o.dying_ms.is_none() && matches!(&o.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(&p.name))
+            })
+        {
+            let id = old.id;
+            old.shape = shape;
+            old.born_ms = now_ms;
+            self.rejoin(id);
+            return Ok(id);
+        }
         if self
             .live()
             .filter(|p| !matches!(p.shape, Shape::Caption { .. }))
@@ -1063,16 +1258,63 @@ impl Scene {
                 self.limit
             ));
         }
+        // The time it takes to appear, and to read, does not count.
+        let ttl_ms = self.draw_ttl_ms.map(|t| t + settle_ms(&shape));
         let id = self.next_id.max(1);
         self.next_id = id + 1;
-        self.shapes.push(Placed {
-            id,
-            shape,
-            born_ms: now_ms,
-            dying_ms: None,
-            ttl_ms: self.draw_ttl_ms,
-        });
+        // Under a part it names, else on top.
+        let place = match &shape {
+            Shape::Path(p) => p.under.as_ref().and_then(|name| {
+                self.shapes.iter().position(|o| {
+                    o.dying_ms.is_none() && matches!(&o.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(name))
+                })
+            }),
+            _ => None,
+        };
+        self.shapes.insert(
+            place.unwrap_or(self.shapes.len()),
+            Placed {
+                id,
+                shape,
+                born_ms: now_ms,
+                dying_ms: None,
+                ttl_ms,
+            },
+        );
+        // A leg may be written before the body that will cover its top.
+        self.rejoin(id);
         Ok(id)
+    }
+
+    /// The parts of pictures, the lowest first.
+    pub fn parts(&self) -> Vec<&pic::Path> {
+        self.live()
+            .filter_map(|o| match &o.shape {
+                Shape::Path(p) => Some(&**p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn part(&self, name: &str) -> Option<&pic::Path> {
+        self.live().find_map(|o| match &o.shape {
+            Shape::Path(b) if b.name.eq_ignore_ascii_case(name) => Some(&**b),
+            _ => None,
+        })
+    }
+
+    /// What is joined to a part that was drawn again follows it.
+    fn rejoin(&mut self, id: u32) {
+        let Some(Shape::Path(to)) = self.shapes.iter().find(|p| p.id == id).map(|p| p.shape.clone()) else {
+            return;
+        };
+        for p in self.shapes.iter_mut().filter(|p| p.dying_ms.is_none()) {
+            if let Shape::Path(q) = &mut p.shape
+                && q.on.as_ref().is_some_and(|o| o.eq_ignore_ascii_case(&to.name))
+            {
+                **q = q.joined(&to);
+            }
+        }
     }
 
     /// Show what Yui says. One caption at a time: a new one replaces the
@@ -1111,7 +1353,8 @@ impl Scene {
     pub fn static_animating(&self, now_ms: f64) -> bool {
         self.shapes.iter().any(|p| {
             !matches!(p.shape, Shape::Caption { .. })
-                && (now_ms - p.born_ms < FADE_IN_MS || p.dying_ms.is_some_and(|d| now_ms - d < FADE_OUT_MS))
+                && (now_ms - p.born_ms < FADE_IN_MS.max(appear_ms(&p.shape)) + 50.0
+                    || p.dying_ms.is_some_and(|d| now_ms - d < FADE_OUT_MS))
         })
     }
 
@@ -1199,7 +1442,61 @@ impl Scene {
                 }
                 Ok(format!("đã dán thành {}", ids(&made)))
             }
+            Edit::Group(g) => self.regroup(g, now_ms),
+            Edit::Paper(_) => Err("paper: chỉ bảng vẽ mới có giấy".into()),
         }
+    }
+
+    /// Every live part of a named thing, changed together.
+    fn regroup(&mut self, g: &pic::Group, now_ms: f64) -> Result<String, String> {
+        let is =
+            |p: &Placed| p.dying_ms.is_none() && matches!(&p.shape, Shape::Path(q) if pic::belongs(&q.name, &g.name));
+        let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        let mut n = 0;
+        for q in self.shapes.iter().filter(|p| is(p)).filter_map(|p| p.shape.bounds()) {
+            b = (b.0.min(q.0), b.1.min(q.1), b.2.max(q.2), b.3.max(q.3));
+            n += 1;
+        }
+        if n == 0 {
+            let mut names: Vec<&str> = self
+                .live()
+                .filter_map(|p| match &p.shape {
+                    Shape::Path(q) => q.name.split('/').next(),
+                    _ => None,
+                })
+                .collect();
+            names.dedup();
+            return Err(format!(
+                "không có phần nào tên \"{}\"; đang có: {}",
+                g.name,
+                names.join(", ")
+            ));
+        }
+        match g.op {
+            pic::Op::Front | pic::Op::Back => {
+                let (mine, rest): (Vec<Placed>, Vec<Placed>) = self.shapes.drain(..).partition(|p| is(p));
+                let (first, last) = if g.op == pic::Op::Back {
+                    (mine, rest)
+                } else {
+                    (rest, mine)
+                };
+                self.shapes = first.into_iter().chain(last).collect();
+            }
+            pic::Op::Drop => {
+                for p in self.shapes.iter_mut().filter(|p| is(p)) {
+                    p.dying_ms = Some(now_ms);
+                }
+            }
+            _ => {
+                let (a, k) = pic::affine(&g.op, b);
+                for p in self.shapes.iter_mut().filter(|p| is(p)) {
+                    if let Shape::Path(q) = &mut p.shape {
+                        **q = q.mapped(a, k);
+                    }
+                }
+            }
+        }
+        Ok(format!("đã sửa {n} phần của \"{}\"", g.name))
     }
 
     pub fn clear(&mut self, now_ms: f64) {
@@ -1258,6 +1555,76 @@ pub fn opacity(p: &Placed, now_ms: f64) -> f32 {
         None => 1.0,
     };
     (fade_in * fade_out) as f32
+}
+
+/// How fast words on the screen are written, characters a second; long ones
+/// faster, so nobody waits for them.
+const WRITE_CPS: f64 = 45.0;
+const WRITE_MAX_MS: f64 = 1600.0;
+/// A line, an arrow or a stroke is drawn in about this time.
+const STROKE_MS: f64 = 340.0;
+
+fn write_ms(t: &str) -> f64 {
+    (t.chars().count() as f64 / WRITE_CPS * 1000.0).min(WRITE_MAX_MS)
+}
+
+/// How long a shape takes to be there: words are written, lines are drawn.
+pub fn appear_ms(s: &Shape) -> f64 {
+    match s {
+        Shape::Note { text, .. } => text.as_deref().map_or(0.0, write_ms) + STROKE_MS,
+        Shape::Label { text, .. } | Shape::Card { text, .. } | Shape::Text { text, .. } => write_ms(text),
+        Shape::Line { .. } | Shape::Arrow { .. } | Shape::Highlight { .. } => STROKE_MS,
+        Shape::Pen { .. } | Shape::Marker { .. } => 2.0 * STROKE_MS,
+        _ => 0.0,
+    }
+}
+
+/// The time to appear and to be read, on top of how long a shape stays.
+fn settle_ms(s: &Shape) -> f64 {
+    let read = match s {
+        Shape::Note { text: Some(t), .. } | Shape::Card { text: t, .. } | Shape::Text { text: t, .. } => {
+            t.chars().count() as f64 * 60.0
+        }
+        _ => 0.0,
+    };
+    appear_ms(s) + read
+}
+
+/// The first `part` (0..1) of a stroke, by its length.
+fn first_part(pts: &[(f64, f64)], part: f64) -> Vec<(f64, f64)> {
+    if part >= 1.0 || pts.len() < 2 {
+        return pts.to_vec();
+    }
+    let long = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let mut left = pts.windows(2).map(|w| long(w[0], w[1])).sum::<f64>() * part.max(0.0);
+    let mut out = vec![pts[0]];
+    for w in pts.windows(2) {
+        let d = long(w[0], w[1]);
+        if d >= left {
+            let t = left / d.max(1e-9);
+            out.push((w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t));
+            break;
+        }
+        left -= d;
+        out.push(w[1]);
+    }
+    out
+}
+
+/// The colour of Yui's pen.
+const PEN: Rgba = Rgba::rgb(74, 52, 140, 1.0);
+
+/// The tip of Yui's pen, where it writes or draws.
+pub fn pen_tip(c: &mut Canvas, k: f64, (x, y): (f64, f64), alpha: f32) {
+    let r = 5.5 * k.max(0.5);
+    c.disc(x, y, r + 2.2, crate::art::WHITE.with_alpha(0.9 * alpha));
+    c.disc(x, y, r, PEN.with_alpha(alpha));
+    c.disc(
+        x - r * 0.3,
+        y - r * 0.35,
+        r * 0.28,
+        crate::art::WHITE.with_alpha(0.75 * alpha),
+    );
 }
 
 // ---------------------------------------------------------------- render
@@ -1501,6 +1868,21 @@ fn blit_mask(c: &mut Canvas, m: &Mask, ox: f64, oy: f64, col: Rgba) {
 /// A text chip: dark rounded background with the text, top-left at (x, y).
 /// Returns its size.
 fn chip(c: &mut Canvas, s: &mut dyn Surface, t: &str, x: f64, y: f64, alpha: f32, dot: Option<Rgba>) -> (f64, f64) {
+    chip_at(c, s, t, x, y, alpha, dot, 1.0)
+}
+
+/// The same with its words written this far (0..1).
+#[allow(clippy::too_many_arguments)]
+fn chip_at(
+    c: &mut Canvas,
+    s: &mut dyn Surface,
+    t: &str,
+    x: f64,
+    y: f64,
+    alpha: f32,
+    dot: Option<Rgba>,
+    part: f64,
+) -> (f64, f64) {
     let k = s.scale();
     let m = s.text(t, 15.0 * k, false);
     let pad = 8.0 * k;
@@ -1511,18 +1893,102 @@ fn chip(c: &mut Canvas, s: &mut dyn Surface, t: &str, x: f64, y: f64, alpha: f32
     if let Some(d) = dot {
         c.disc(x + pad + 4.0 * k, y + h / 2.0, 4.0 * k, d.with_alpha(alpha));
     }
-    blit_mask(
+    write(
         c,
-        &m,
-        x + pad + dot_w,
-        y + (h - m.h as f64) / 2.0,
+        s,
+        &[t.to_string()],
+        (x + pad + dot_w, y + (h - m.h as f64) / 2.0),
+        (15.0 * k, false),
         crate::art::WHITE.with_alpha(alpha),
+        0.0,
+        part,
     );
     (w, h)
 }
 
-/// Draw one shape at `alpha`.
+/// A hand-drawn loop with round ends and long flat sides, its end crossing
+/// its start a little like a pen's.
+fn capsule(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<(f64, f64)> {
+    use std::f64::consts::PI;
+    let flat = (rx - ry).max(0.0);
+    // Clockwise from the top left: top side, right end, bottom, left end.
+    let mut pts = vec![(cx - flat, cy - ry), (cx, cy - ry * 1.04), (cx + flat, cy - ry)];
+    for i in 1..16 {
+        let a = -PI / 2.0 + PI * i as f64 / 16.0;
+        pts.push((cx + flat + ry * a.cos(), cy + ry * a.sin()));
+    }
+    pts.extend([(cx + flat, cy + ry), (cx, cy + ry * 1.04), (cx - flat, cy + ry)]);
+    for i in 1..16 {
+        let a = PI / 2.0 + PI * i as f64 / 16.0;
+        pts.push((cx - flat + ry * a.cos(), cy + ry * a.sin()));
+    }
+    // Over the start, a hair above it.
+    pts.push((cx - flat, cy - ry * 1.08));
+    pts.push((cx - flat + (flat * 0.12).min(ry * 2.0), cy - ry * 1.12));
+    pts
+}
+
+/// A hand-drawn oval around a rectangle in canvas pixels, with a halo so it
+/// reads on any background.
+fn ring_around(
+    c: &mut Canvas,
+    s: &mut dyn Surface,
+    (x, y, w, h): (f64, f64, f64, f64),
+    label: Option<&str>,
+    color: Rgba,
+    alpha: f32,
+) {
+    let k = s.scale();
+    let width = STROKE * k;
+    // Air around the thing. An oval around a long line of text would cut
+    // the lines above and below or miss its ends: that gets a capsule.
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let pts = if w > h * 5.0 {
+        capsule(
+            cx,
+            cy,
+            w / 2.0 + 10.0 * k,
+            h / 2.0 + (h * 0.22).clamp(3.0 * k, 10.0 * k),
+        )
+    } else {
+        oval(
+            cx,
+            cy,
+            w / 2.0 + (10.0 * k).max(w * 0.12).min(60.0 * k),
+            h / 2.0 + (8.0 * k).max(h * 0.3).min(30.0 * k),
+        )
+    };
+    polyline(
+        c,
+        &pts,
+        width * 1.4 + 3.0 * k,
+        crate::art::WHITE.with_alpha(alpha * 0.55),
+    );
+    polyline(c, &pts, width * 1.4, color.with_alpha(alpha));
+    if let Some(l) = label {
+        chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(color));
+    }
+}
+
+/// Where a surface puts its units.
+pub fn affine(s: &dyn Surface) -> kurbo::Affine {
+    let (ox, oy) = s.map(0.0, 0.0);
+    kurbo::Affine::translate((ox, oy)) * kurbo::Affine::scale(s.zoom())
+}
+
+/// Draw one shape at `alpha`, all of it.
 pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f32) {
+    render_shape_at(c, s, shape, alpha, f64::MAX);
+}
+
+/// One shape as it is `ms` after it began: words as far as they are
+/// written, lines as far as they are drawn, the pen at the end of them.
+pub fn render_shape_at(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f32, ms: f64) {
+    // 0..1 of the way there.
+    let part = match appear_ms(shape) {
+        0.0 => 1.0,
+        all => (ms / all).clamp(0.0, 1.0),
+    };
     let k = s.scale();
     let col = shape.color().with_alpha(alpha);
     let width = STROKE * k;
@@ -1544,6 +2010,7 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
                 chip(c, s, l, x - m, y + h + m + 6.0 * k, alpha, Some(shape.color()));
             }
         }
+        Shape::Path(p) => pic::paint(c, p, affine(s), s.zoom(), None, alpha as f64, 1.0),
         Shape::Circle { x, y, r, .. } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
             let r = *r as f64 * s.zoom();
@@ -1558,32 +2025,34 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             c.ring(cx, cy, r, width * 1.4, col);
         }
         Shape::Oval { on, label, .. } => {
-            let Some((x, y, w, h)) = s.element(*on) else { return };
-            let pts = oval(
-                x + w / 2.0,
-                y + h / 2.0,
-                w / 2.0 + (10.0 * k).max(w * 0.12),
-                h / 2.0 + (8.0 * k).max(h * 0.3),
+            let Some(rect) = s.element(*on) else { return };
+            ring_around(c, s, rect, label.as_deref(), shape.color(), alpha);
+        }
+        Shape::Ring { x, y, w, h, label, .. } => {
+            let (x0, y0) = s.map(*x as f64, *y as f64);
+            let (x1, y1) = s.map((*x + *w) as f64, (*y + *h) as f64);
+            ring_around(c, s, (x0, y0, x1 - x0, y1 - y0), label.as_deref(), shape.color(), alpha);
+        }
+        Shape::Highlight { x, y, w, h, .. } => {
+            let (x0, y0) = s.map(*x as f64, *y as f64);
+            let (x1, y1) = s.map(*x as f64 + *w as f64 * part.max(0.02), (*y + *h) as f64);
+            // A little past the letters on both sides, like a real pen.
+            let (px, py) = (4.0 * k, 1.5 * k);
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (hw, hh) = ((x1 - x0) / 2.0 + px, (y1 - y0) / 2.0 + py);
+            let r = (4.0 * k).min(hh).min(hw);
+            c.fill_sdf(
+                (cx - hw - 1.0, cy - hh - 1.0, cx + hw + 1.0, cy + hh + 1.0),
+                shape.color().with_alpha(MARKER_ALPHA * alpha),
+                |qx, qy| {
+                    let (dx, dy) = ((qx - cx).abs() - hw + r, (qy - cy).abs() - hh + r);
+                    (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r
+                },
             );
-            polyline(
-                c,
-                &pts,
-                width * 1.4 + 3.0 * k,
-                crate::art::WHITE.with_alpha(alpha * 0.55),
-            );
-            polyline(c, &pts, width * 1.4, col);
-            if let Some(l) = label {
-                chip(c, s, l, x, y + h + h * 0.3 + 14.0 * k, alpha, Some(shape.color()));
-            }
         }
         Shape::Line { x1, y1, x2, y2, .. } => {
-            segment(
-                c,
-                s.map(*x1 as f64, *y1 as f64),
-                s.map(*x2 as f64, *y2 as f64),
-                width,
-                col,
-            );
+            let ends = [s.map(*x1 as f64, *y1 as f64), s.map(*x2 as f64, *y2 as f64)];
+            stroke(c, &ends, width, col, part, k);
         }
         Shape::Arrow {
             x1, y1, x2, y2, label, ..
@@ -1591,20 +2060,9 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             let a = s.map(*x1 as f64, *y1 as f64);
             let b = s.map(*x2 as f64, *y2 as f64);
             let pts = arrow_curve(a, b);
-            polyline(c, &pts, width, col);
-            // Head along the curve's last direction.
-            let n = pts.len();
-            let (px, py) = pts[n.saturating_sub(3)];
-            let (dx, dy) = (b.0 - px, b.1 - py);
-            let len = (dx * dx + dy * dy).sqrt().max(1e-9);
-            let (ux, uy) = (dx / len, dy / len);
-            let head = 14.0 * k;
-            for side in [-1.0, 1.0] {
-                let (hx, hy) = (
-                    b.0 - head * (ux * 0.866 - side * uy * 0.5),
-                    b.1 - head * (uy * 0.866 + side * ux * 0.5),
-                );
-                segment(c, b, (hx, hy), width, col);
+            stroke(c, &pts, width, col, part, k);
+            if part >= 1.0 {
+                head(c, &pts, 14.0 * k, width, col);
             }
             if let Some(l) = label {
                 chip(c, s, l, a.0 + 6.0 * k, a.1 + 6.0 * k, alpha, None);
@@ -1637,7 +2095,7 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
         }
         Shape::Label { x, y, text, .. } => {
             let (cx, cy) = s.map(*x as f64, *y as f64);
-            chip(c, s, text, cx, cy, alpha, Some(shape.color()));
+            chip_at(c, s, text, cx, cy, alpha, Some(shape.color()), part);
         }
         Shape::Card {
             x, y, w, text, style, ..
@@ -1656,15 +2114,15 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             let tw = lines.iter().map(|l| s.text(l, px, bold).w as f64).fold(0.0, f64::max);
             let th = (px * 1.32).round() * lines.len() as f64;
             glass(c, s, (cx, cy, tw + 2.0 * pad, th + 2.0 * pad), None, alpha);
-            text_block(
+            write(
                 c,
                 s,
                 &lines,
                 (cx + pad, cy + pad),
-                px,
-                bold,
+                (px, bold),
                 crate::art::WHITE.with_alpha(alpha),
                 0.0,
+                part,
             );
         }
         Shape::Text {
@@ -1681,7 +2139,16 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
                 None => vec![text.clone()],
             };
             let col = shape.color_name().map_or(crate::art::WHITE, |_| shape.color());
-            text_block(c, s, &lines, (cx, cy), px, bold, col.with_alpha(col.a * alpha), alpha);
+            write(
+                c,
+                s,
+                &lines,
+                (cx, cy),
+                (px, bold),
+                col.with_alpha(col.a * alpha),
+                alpha,
+                part,
+            );
         }
         Shape::Platter { x1, y1, x2, y2, .. } => {
             let (ax, ay) = s.map(*x1 as f64, *y1 as f64);
@@ -1690,12 +2157,13 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
             glass(c, s, (ax, ay, bx - ax, by - ay), tint, alpha);
         }
         Shape::Caption { text } => render_caption(c, s, text, usize::MAX, alpha),
+        Shape::Note { .. } => render_note(c, s, shape, alpha, ms),
         Shape::Pen { x, y, steps, .. } => {
             let mapped: Vec<_> = walk(*x, *y, steps)
                 .iter()
                 .map(|(px, py)| s.map(*px as f64, *py as f64))
                 .collect();
-            polyline(c, &mapped, width, col);
+            stroke(c, &mapped, width, col, part, k);
         }
         Shape::Marker { x, y, steps, .. } => {
             let mapped: Vec<_> = walk(*x, *y, steps)
@@ -1704,11 +2172,13 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
                 .collect();
             // One pass over the whole stroke: where it crosses itself it is
             // no darker, like real highlighter ink.
-            polyline(
+            stroke(
                 c,
                 &mapped,
                 MARKER_WIDTH * s.zoom(),
                 shape.color().with_alpha(MARKER_ALPHA * alpha),
+                part,
+                k,
             );
         }
         Shape::Pin { x, y, text, .. } => {
@@ -1731,6 +2201,214 @@ pub fn render_shape(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f
     }
 }
 
+/// A stroke as far as the hand has got, the pen at its end.
+fn stroke(c: &mut Canvas, pts: &[(f64, f64)], width: f64, col: Rgba, part: f64, k: f64) {
+    let done = first_part(pts, part);
+    polyline(c, &done, width, col);
+    if part < 1.0
+        && let Some(p) = done.last()
+    {
+        pen_tip(c, k, *p, 1.0);
+    }
+}
+
+/// The two strokes of an arrow's head, along the line's last direction.
+fn head(c: &mut Canvas, pts: &[(f64, f64)], size: f64, width: f64, col: Rgba) {
+    let Some(b) = pts.last().copied() else { return };
+    let (px, py) = pts[pts.len().saturating_sub(3)];
+    let (dx, dy) = (b.0 - px, b.1 - py);
+    let len = (dx * dx + dy * dy).sqrt().max(1e-9);
+    let (ux, uy) = (dx / len, dy / len);
+    for side in [-1.0, 1.0] {
+        let to = (
+            b.0 - size * (ux * 0.866 - side * uy * 0.5),
+            b.1 - size * (uy * 0.866 + side * ux * 0.5),
+        );
+        segment(c, b, to, width, col);
+    }
+}
+
+/// Lines of text as far as they are written, the pen after the last letter.
+#[allow(clippy::too_many_arguments)]
+fn write(
+    c: &mut Canvas,
+    s: &mut dyn Surface,
+    lines: &[String],
+    at: (f64, f64),
+    (px, bold): (f64, bool),
+    col: Rgba,
+    shadow: f32,
+    part: f64,
+) {
+    if part >= 1.0 {
+        text_block(c, s, lines, at, px, bold, col, shadow);
+        return;
+    }
+    let all: usize = lines.iter().map(|l| l.chars().count()).sum();
+    let mut left = (all as f64 * part).ceil() as usize;
+    let mut done: Vec<String> = Vec::new();
+    for l in lines {
+        if left == 0 {
+            break;
+        }
+        done.push(l.chars().take(left).collect());
+        left = left.saturating_sub(l.chars().count());
+    }
+    text_block(c, s, &done, at, px, bold, col, shadow);
+    let row = done.len().saturating_sub(1);
+    let end = done.last().map_or(0.0, |l| s.text(l.trim_end(), px, bold).w as f64);
+    let y = at.1 + row as f64 * (px * 1.32).round() + px * 0.75;
+    pen_tip(c, s.scale(), (at.0 + end + 5.0 * s.scale(), y), col.a.min(1.0));
+}
+
+// The words of a note, in design pixels.
+const NOTE_PT: f64 = 16.0;
+const NOTE_WIDE: f64 = 300.0;
+const NOTE_PAD: (f64, f64) = (14.0, 11.0);
+/// The close button's radius, and the room it takes beside the words.
+const CLOSE_R: f64 = 8.0;
+const CLOSE_ROOM: f64 = 20.0;
+
+/// The words of a note in lines, and the size of their box in canvas pixels.
+fn note_words(s: &mut dyn Surface, text: &str) -> (Vec<String>, (f64, f64)) {
+    let k = s.scale();
+    let px = NOTE_PT * k;
+    let lines = wrap(s, text, px, false, NOTE_WIDE * k);
+    let w = lines.iter().map(|l| s.text(l, px, false).w as f64).fold(0.0, f64::max);
+    let h = (px * 1.32).round() * lines.len() as f64;
+    (
+        lines,
+        (w + (2.0 * NOTE_PAD.0 + CLOSE_ROOM) * k, h + 2.0 * NOTE_PAD.1 * k),
+    )
+}
+
+/// A note with its place chosen: beside its thing, over as little as can be
+/// of the `things` around it (image pixels) on a `screen` that large.
+pub fn settled(shape: Shape, s: &mut dyn Surface, things: &[Area], screen: (f64, f64)) -> Shape {
+    let Shape::Note {
+        x,
+        y,
+        w,
+        h,
+        text,
+        color,
+        ..
+    } = shape
+    else {
+        return shape;
+    };
+    let zoom = s.zoom().max(1e-6);
+    let size = text.as_deref().map_or((0.0, 0.0), |t| {
+        let (_, (w, h)) = note_words(s, t);
+        (w / zoom, h / zoom)
+    });
+    let target = Area::new(x as f64, y as f64, w as f64, h as f64);
+    let lay = Some(note::lay(target, size, things, screen, s.scale() / zoom));
+    Shape::Note {
+        x,
+        y,
+        w,
+        h,
+        text,
+        color,
+        lay,
+    }
+}
+
+/// Where a click closes the shape: the middle and radius of its button, in
+/// canvas pixels.
+pub fn close_button(s: &dyn Surface, shape: &Shape) -> Option<(f64, f64, f64)> {
+    let Shape::Note {
+        text: Some(_),
+        lay: Some(l),
+        ..
+    } = shape
+    else {
+        return None;
+    };
+    let k = s.scale();
+    let (x, y) = s.map(l.words.x + l.words.w, l.words.y);
+    Some((x - (CLOSE_R + 6.0) * k, y + (CLOSE_R + 6.0) * k, CLOSE_R * k))
+}
+
+fn render_note(c: &mut Canvas, s: &mut dyn Surface, shape: &Shape, alpha: f32, ms: f64) {
+    let Shape::Note {
+        x, y, w, h, text, lay, ..
+    } = shape
+    else {
+        return;
+    };
+    let k = s.scale();
+    // Not put anywhere yet: as if nothing else were there.
+    let Some(l) = lay else {
+        let (zoom, o) = (s.zoom().max(1e-6), s.map(0.0, 0.0));
+        let screen = ((c.w as f64 - o.0) / zoom, (c.h as f64 - o.1) / zoom);
+        let put = settled(shape.clone(), s, &[], screen);
+        if matches!(put, Shape::Note { lay: Some(_), .. }) {
+            render_note(c, s, &put, alpha, ms);
+        }
+        return;
+    };
+    let col = shape.color().with_alpha(alpha);
+    let writing = text.as_deref().map_or(0.0, write_ms);
+    let (bx, by) = s.map(l.words.x, l.words.y);
+    let (bw, bh) = (l.words.w * s.zoom(), l.words.h * s.zoom());
+    // The line first: it begins under the edge of the words.
+    let drawn = ((ms - writing) / STROKE_MS).clamp(0.0, 1.0);
+    let curve: Vec<(f64, f64)> = note::along(&l.line, 48).into_iter().map(|p| s.map(p.0, p.1)).collect();
+    if drawn > 0.0 {
+        let width = STROKE * k;
+        let done = first_part(&curve, drawn);
+        polyline(c, &done, width + 3.0 * k, crate::art::WHITE.with_alpha(0.6 * alpha));
+        if drawn >= 1.0 {
+            head(
+                c,
+                &curve,
+                13.0 * k,
+                width + 3.0 * k,
+                crate::art::WHITE.with_alpha(0.6 * alpha),
+            );
+            head(c, &curve, 13.0 * k, width, col);
+            // The thing itself, so nobody takes the one beside it.
+            let (tx, ty) = s.map(*x as f64, *y as f64);
+            let (tw, th, air) = (*w as f64 * s.zoom(), *h as f64 * s.zoom(), 3.0 * k);
+            let r = (7.0 * k).min(th / 2.0 + air);
+            stroke_rect(c, (tx - air, ty - air, tw + 2.0 * air, th + 2.0 * air), r, 2.0 * k, col);
+        }
+        polyline(c, &done, width, col);
+        if drawn < 1.0
+            && let Some(p) = done.last()
+        {
+            pen_tip(c, k, *p, alpha);
+        }
+    }
+    let Some(t) = text else { return };
+    glass(c, s, (bx, by, bw, bh), None, alpha);
+    let (lines, _) = note_words(s, t);
+    let part = if writing > 0.0 {
+        (ms / writing).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    write(
+        c,
+        s,
+        &lines,
+        (bx + NOTE_PAD.0 * k, by + NOTE_PAD.1 * k),
+        (NOTE_PT * k, false),
+        crate::art::WHITE.with_alpha(alpha),
+        0.0,
+        part,
+    );
+    if let Some((cx, cy, r)) = close_button(s, shape) {
+        c.disc(cx, cy, r, Rgba::rgb(255, 255, 255, 0.18 * alpha));
+        let a = r * 0.42;
+        let ink = crate::art::WHITE.with_alpha(0.9 * alpha);
+        segment(c, (cx - a, cy - a), (cx + a, cy + a), 1.6 * k, ink);
+        segment(c, (cx - a, cy + a), (cx + a, cy - a), 1.6 * k, ink);
+    }
+}
+
 /// Draw the whole scene at `now_ms`.
 pub fn render(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64) {
     render_part(c, s, scene, now_ms, None);
@@ -1744,8 +2422,17 @@ pub fn caption_band(canvas_h: usize, scale: f64) -> usize {
 /// Draw only captions (`Some(true)`), only the rest (`Some(false)`), or
 /// everything (`None`).
 pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f64, captions: Option<bool>) {
-    // Panels and text underneath, marks (boxes, arrows, labels) above them,
-    // the caption on top.
+    let list: Vec<Placed> = ordered(scene)
+        .into_iter()
+        .filter(|p| captions.is_none_or(|want| want == matches!(p.shape, Shape::Caption { .. })))
+        .cloned()
+        .collect();
+    render_list(c, s, scene, &list, now_ms);
+}
+
+/// The shapes, the lowest first: panels and text underneath, marks (boxes,
+/// arrows, labels, pictures) above them, the caption on top.
+pub fn ordered(scene: &Scene) -> Vec<&Placed> {
     let layer = |sh: &Shape| match sh {
         Shape::Platter { .. } | Shape::Card { .. } | Shape::Text { .. } => 0,
         Shape::Caption { .. } => 2,
@@ -1753,10 +2440,12 @@ pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f
     };
     let mut order: Vec<&Placed> = scene.shapes().iter().collect();
     order.sort_by_key(|p| layer(&p.shape));
-    for p in order {
-        if captions.is_some_and(|want| want != matches!(p.shape, Shape::Caption { .. })) {
-            continue;
-        }
+    order
+}
+
+/// Draw these shapes of the scene, in this order.
+pub fn render_list(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, list: &[Placed], now_ms: f64) {
+    for p in list {
         let a = opacity(p, now_ms);
         if a <= 0.0 {
             continue;
@@ -1766,9 +2455,26 @@ pub fn render_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, now_ms: f
                 let shown = ((now_ms - p.born_ms) / 1000.0 * CAPTION_CPS).max(1.0) as usize;
                 render_caption(c, s, text, shown, a);
             }
-            shape => render_shape(c, s, shape, a),
+            Shape::Path(q) => picture_part(c, s, scene, q, a as f64, 1.0),
+            shape => render_shape_at(c, s, shape, a, now_ms - p.born_ms),
         }
     }
+}
+
+/// A part of a picture as far as the hand has got (0..1).
+pub fn render_part_of(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, p: &pic::Path, shown: f64) {
+    picture_part(c, s, scene, p, 1.0, shown);
+}
+
+fn picture_part(c: &mut Canvas, s: &mut dyn Surface, scene: &Scene, q: &pic::Path, alpha: f64, shown: f64) {
+    let to = affine(s);
+    // Drawn only where the part it belongs to is filled.
+    let part = q.within.as_ref().and_then(|name| scene.part(name));
+    let cover = part.and_then(|b| pic::inside(b, to, (c.w, c.h)));
+    if q.within.is_some() && cover.is_none() {
+        return;
+    }
+    pic::paint(c, q, to, s.zoom(), cover.as_ref(), alpha, shown);
 }
 
 /// Greedy word wrap at `max_w` canvas pixels.
@@ -2182,6 +2888,55 @@ mod tests {
                 data: vec![255; w * h],
             }
         }
+    }
+
+    #[test]
+    fn a_note_is_written_then_its_line_drawn_then_closed() {
+        let n = settled(
+            ok("note", "300 200 60 24 \"bấm vào đây để lưu\" red"),
+            &mut Test,
+            &[],
+            (800.0, 600.0),
+        );
+        let Shape::Note { lay: Some(l), .. } = &n else {
+            panic!("{n:?}")
+        };
+        let shot = |ms: f64| {
+            let mut c = Canvas::new(800, 600);
+            render_shape_at(&mut c, &mut Test, &n, 1.0, ms);
+            c
+        };
+        let ink = |c: &Canvas| c.px.iter().filter(|p| **p >> 24 > 0).count();
+        let end = l.line[3];
+        let on_edge = |c: &Canvas| c.alpha_at(end.0 as usize, end.1 as usize);
+        let write = write_ms("bấm vào đây để lưu");
+        assert_eq!(on_edge(&shot(write * 0.5)), 0, "words first");
+        assert_eq!(on_edge(&shot(write + STROKE_MS * 0.3)), 0, "the line is on its way");
+        let whole = shot(f64::MAX);
+        assert!(on_edge(&whole) > 200, "the line reaches the thing");
+        assert!(ink(&whole) > ink(&shot(10.0)));
+        assert_eq!(shot(appear_ms(&n) + 1.0).px, whole.px, "then it stands still");
+        assert_eq!(whole.alpha_at(330, 212), 0, "the thing itself stays clear");
+
+        // The button is in the box of the words, off the words.
+        let (x, y, r) = close_button(&Test, &n).unwrap();
+        assert!(l.words.has((x - r, y - r)) && l.words.has((x + r, y + r)));
+        assert_eq!(close_button(&Test, &ok("arrow", "1 1 9 9")), None);
+
+        // It moves as one, and the scene waits for it to be written and read.
+        let Some(Shape::Note { lay: Some(m), x, .. }) = n.moved(10, 5) else {
+            panic!()
+        };
+        assert_eq!((m, x), (l.moved(10.0, 5.0), 310));
+        let mut sc = Scene::new();
+        sc.draw_ttl_ms = Some(1000.0);
+        sc.add(n.clone(), 0.0).unwrap();
+        assert!(sc.static_animating(appear_ms(&n) - 10.0));
+        assert!(!sc.static_animating(appear_ms(&n) + 100.0));
+        sc.tick(1100.0);
+        assert_eq!(sc.describe(), ["@1 note 300 200 60 24 \"bấm vào đây để lưu\" red"]);
+        sc.tick(1000.0 + settle_ms(&n) + 1.0);
+        assert!(sc.describe().is_empty());
     }
 
     #[test]

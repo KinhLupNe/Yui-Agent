@@ -9,6 +9,7 @@
 use crate::art::{Canvas, Rgba};
 use crate::command::{Command, parse_line};
 use crate::draw::{self, Scene, Shape, Surface};
+use crate::show::Show;
 
 /// The board's size in units.
 pub const W: f64 = 1600.0;
@@ -28,6 +29,10 @@ pub struct Board {
     pub version: u64,
     /// Changed since it was saved.
     pub dirty: bool,
+    /// The colour of the paper, when it is not the usual one.
+    paper: Option<String>,
+    /// What Yui is still drawing.
+    show: Show,
     /// The board's own clock: every change moves it past the fades, so
     /// nothing is ever drawn half-faded.
     clock: f64,
@@ -48,6 +53,8 @@ impl Board {
             name: None,
             version: 0,
             dirty: false,
+            paper: None,
+            show: Show::default(),
             clock: 0.0,
         }
     }
@@ -68,18 +75,83 @@ impl Board {
     /// edit. What it did (a new shape's `@id`, what was erased...).
     pub fn apply(&mut self, line: &str) -> Result<String, String> {
         let now = self.tick();
-        let r = match parse_line(line)? {
+        let line = parse_line(line)?;
+        let (new, edit) = match &line {
+            Command::Draw(Shape::Path(p)) => (Some(p.name.clone()), false),
+            Command::Draw(_) => (None, false),
+            _ => (None, true),
+        };
+        let r = match line {
             Command::Draw(s) => self.add(s, now).map(|id| format!("@{id}")),
             Command::Erase { id } => self.scene.erase(id, now).map(|_| format!("đã xoá @{id}")),
             Command::Clear => {
                 self.scene.clear(now);
                 Ok("đã xoá hết".into())
             }
+            Command::Edit(draw::Edit::Paper(c)) => {
+                self.paper = Some(c.clone());
+                Ok(format!("giấy màu {c}"))
+            }
             Command::Edit(e) => self.scene.edit(&e, now),
             other => Err(format!("bảng vẽ không nhận \"{}\"", other.verb())),
         }?;
+        // Pictures of parts that are not what they were.
+        if edit {
+            self.show.forget(None);
+        } else if let Some(name) = new {
+            let is = |n: &Option<String>| n.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+            let old: Vec<u32> = self
+                .scene
+                .shapes()
+                .iter()
+                .filter(|p| matches!(&p.shape, Shape::Path(q) if q.name.eq_ignore_ascii_case(&name) || is(&q.within) || is(&q.on)))
+                .map(|p| p.id)
+                .collect();
+            self.show.forget(Some(&old));
+        }
         self.changed();
         Ok(r)
+    }
+
+    /// The same for a line of Yui's: a part of a picture is drawn before
+    /// the person's eyes ([`Board::render_at`]) instead of being there.
+    pub fn draw_shown(&mut self, line: &str) -> Result<String, String> {
+        let r = self.apply(line)?;
+        let id = r.strip_prefix('@').and_then(|n| n.parse::<u32>().ok());
+        if let Some(id) = id
+            && let Some(Shape::Path(p)) = self.scene.shapes().iter().find(|p| p.id == id).map(|p| &p.shape)
+        {
+            self.show.add(id, p);
+        }
+        Ok(r)
+    }
+
+    /// Yui is still drawing.
+    pub fn showing(&self) -> bool {
+        self.show.busy()
+    }
+
+    /// The hand goes on without anybody looking.
+    pub fn pass(&mut self, now: f64) {
+        self.show.tick(now);
+    }
+
+    /// Yui puts the pen down: parts not begun are taken off. How many.
+    pub fn halt(&mut self) -> usize {
+        let gone = self.show.halt();
+        let now = self.tick();
+        for id in &gone {
+            let _ = self.scene.erase(*id, now);
+        }
+        self.changed();
+        gone.len()
+    }
+
+    /// The board as it is at `now` (ms of a steady clock), the pen on it
+    /// while Yui draws.
+    pub fn render_at(&mut self, c: &mut Canvas, s: &mut dyn Surface, now: f64) {
+        let paper = pack(self.paper());
+        self.show.render(c, s, &self.scene, paper, now);
     }
 
     fn add(&mut self, s: Shape, now: f64) -> Result<u32, String> {
@@ -94,6 +166,15 @@ impl Board {
         self.scene.describe()
     }
 
+    /// The parts of the pictures on it, in board units, the lowest first.
+    pub fn parts(&self) -> Vec<&crate::pic::Path> {
+        self.scene.parts()
+    }
+
+    pub fn paper(&self) -> Rgba {
+        self.paper.as_deref().and_then(draw::parse_color).unwrap_or(PAPER)
+    }
+
     pub fn len(&self) -> usize {
         self.scene.describe().len()
     }
@@ -106,6 +187,9 @@ impl Board {
     pub fn to_text(&self) -> String {
         let mut out = String::from(HEADER);
         out.push('\n');
+        if let Some(c) = &self.paper {
+            out.push_str(&format!("paper {c}\n"));
+        }
         for l in self.describe() {
             // "@3 pen ..." -> "pen ..."
             out.push_str(l.split_once(' ').map_or(l.as_str(), |(_, rest)| rest));
@@ -133,9 +217,9 @@ impl Board {
 
     /// Draw the board onto `c` (any size: units are fitted in).
     pub fn render(&self, c: &mut Canvas, s: &mut dyn Surface) {
-        let px = pack(PAPER);
+        let px = pack(self.paper());
         c.px.iter_mut().for_each(|p| *p = px);
-        draw::render(c, s, &self.scene, self.clock + draw::FADE_OUT_MS + draw::FADE_IN_MS);
+        draw::render(c, s, &self.scene, f64::MAX / 4.0);
     }
 }
 
@@ -228,6 +312,41 @@ mod tests {
         assert_eq!(bad, 0);
         assert_eq!(back.to_text(), text);
         assert!(!back.dirty);
+    }
+
+    #[test]
+    fn a_picture_is_kept_part_by_part() {
+        let mut b = Board::new();
+        b.apply("paper #FFF8EC").unwrap();
+        b.apply("path \"gà/thân\" \"M 100 100 L 300 100 L 300 300 Z\" fill #F6E3C0")
+            .unwrap();
+        b.apply("path \"gà/mào\" \"M 200 60 L 240 60 L 240 100 Z\" fill #D94A38")
+            .unwrap();
+        b.apply("path \"cây\" \"M 600 60 L 640 60 L 640 100 Z\" fill #22AA55")
+            .unwrap();
+        // Drawn again: the same part, in the same place of the pile.
+        assert_eq!(
+            b.apply("path \"gà/thân\" \"M 100 100 L 320 100 L 300 300 Z\" fill #FFFFFF")
+                .unwrap(),
+            "@1"
+        );
+        assert_eq!(b.len(), 3);
+        assert!(b.apply("group \"gà\" move 50 0").unwrap().contains("2 phần"));
+        assert!(b.describe()[0].contains("M 150 100"));
+        assert!(b.apply("group \"vịt\" flip").unwrap_err().contains("gà, cây"));
+        // A part drawn before what it is on is joined when that comes.
+        b.apply("path \"vịt/chân\" \"M 900 520 L 900 600\" ink #E0A52E 10 on \"vịt/thân\"")
+            .unwrap();
+        b.apply("path \"vịt/thân\" \"M 800 400 L 1000 400 L 1000 500 L 800 500 Z\" fill #FFFFFF")
+            .unwrap();
+        let leg = b.describe().into_iter().find(|l| l.contains("chân")).unwrap();
+        assert!(leg.contains("M 900 48"), "{leg}");
+        b.apply("group \"vịt\" drop").unwrap();
+        let text = b.to_text();
+        let (back, bad) = Board::from_text(&text);
+        assert_eq!((bad, back.to_text()), (0, text));
+        b.apply("group \"gà\" drop").unwrap();
+        assert_eq!(b.len(), 1);
     }
 
     #[test]

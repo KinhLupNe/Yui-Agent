@@ -8,6 +8,19 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+/// How the user talks with Yui.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Talk {
+    /// One Live session: hears, sees and answers all the time.
+    Live,
+    /// Feels the same, works in turns: words to text, then a picture model
+    /// with a sharp screenshot.
+    Turns,
+    /// Hold a key to speak.
+    Hold,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -15,7 +28,9 @@ pub struct Settings {
     pub hotkey: Option<String>,
     /// Listen as soon as Yui starts.
     pub voice_on_start: bool,
-    /// Live mode (talk with Yui); off: hold a key to speak.
+    /// None in a file from before there were three ways: `live` says it.
+    pub talk: Option<Talk>,
+    /// The old switch, kept for a Yui from before: off is holding a key.
     pub live: bool,
     /// Seconds before a drawing fades on screen (0: never).
     pub draw_fade_s: u32,
@@ -31,11 +46,18 @@ impl Default for Settings {
         Settings {
             hotkey: None,
             voice_on_start: true,
+            talk: None,
             live: true,
             draw_fade_s: 20,
             show_in_capture: false,
             start_with_windows: false,
         }
+    }
+}
+
+impl Settings {
+    pub fn talk(&self) -> Talk {
+        self.talk.unwrap_or(if self.live { Talk::Live } else { Talk::Hold })
     }
 }
 
@@ -199,6 +221,9 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<String, String
     {
         return Err("phím tắt không hợp lệ (ví dụ: Ctrl+Alt+Y)".into());
     }
+    let (now, before) = (s.talk(), old.talk());
+    s.talk = Some(now);
+    s.live = now != Talk::Hold;
     save(&s)?;
     if s.start_with_windows != old.start_with_windows {
         set_autostart(s.start_with_windows)?;
@@ -206,10 +231,14 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<String, String
     if s.show_in_capture != old.show_in_capture {
         crate::apply_capture(&app, s.show_in_capture);
     }
-    let restart_ears =
-        s.live != old.live || s.draw_fade_s != old.draw_fade_s || s.show_in_capture != old.show_in_capture;
+    let restart_ears = s.live != (before != Talk::Hold)
+        || s.draw_fade_s != old.draw_fade_s
+        || s.show_in_capture != old.show_in_capture;
     if restart_ears {
         crate::restart_ears(&app);
+    } else if now != before {
+        // The same yui.exe goes on, with what was said so far.
+        crate::tell_ears(&app, if now == Talk::Turns { "talk turns" } else { "talk live" });
     }
     let mut note = String::from("Đã lưu.");
     if s.hotkey != old.hotkey {
@@ -217,6 +246,8 @@ pub fn settings_set(app: AppHandle, settings: Settings) -> Result<String, String
     }
     if restart_ears {
         note.push_str(" Phần nghe đã khởi động lại với cài đặt mới.");
+    } else if now != before {
+        note.push_str(" Đã đổi cách nói chuyện, Yui vẫn nhớ câu chuyện đang nói.");
     }
     Ok(note)
 }
@@ -229,6 +260,11 @@ mod tests {
     fn old_files_fill_in_defaults() {
         let s: Settings = serde_json::from_str(r#"{"live": false}"#).unwrap();
         assert!(!s.live);
+        assert_eq!(s.talk(), Talk::Hold);
+        let s: Settings = serde_json::from_str(r#"{"live": true}"#).unwrap();
+        assert_eq!(s.talk(), Talk::Live);
+        let s: Settings = serde_json::from_str(r#"{"live": true, "talk": "turns"}"#).unwrap();
+        assert_eq!(s.talk(), Talk::Turns);
         assert_eq!(s.draw_fade_s, 20);
         assert!(s.voice_on_start);
     }

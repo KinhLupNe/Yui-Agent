@@ -1,0 +1,32 @@
+// Khối: vịt vàng ấm áp, thân bầu dục ngang tâm 510,460 rx 160 ry 70; đầu tròn trên cổ ngắn tâm 640,320 rx 55 ry 60; mỏ dẹp hướng phải; chân cam ngắn đặt dưới thân.
+// Bảng màu: nền giấy #F8F5EE, thân vịt #F2B33D, bóng thân #C6811E, mỏ và chân #E06D32, viền nét #3B3225, bóng đất #7C8B67.
+paper #F8F5EE
+path "vịt/bóng đất" "M 320 540 C 400 520 660 520 740 540 C 680 565 400 565 320 540 Z" fill #7C8B67 alpha 0.22 soft 14
+path "vịt/thân" "M 360 450 C 330 420 360 390 410 410 C 450 420 570 415 620 395 C 670 375 700 395 680 430 C 660 465 620 505 570 520 C 510 540 400 530 360 450 Z" fill #F2B33D #D89228 60 ink #3B3225 5
+path "vịt/đuôi" "M 670 410 C 700 390 720 400 710 425 C 700 435 680 430 670 410 Z" fill #D89228 #C6811E 45 ink #3B3225 4 on "vịt/thân"
+path "vịt/bóng thân" "M 420 480 C 480 520 570 520 630 485 C 570 520 480 520 420 480 Z" fill #9E5B10 alpha 0.35 soft 10 in "vịt/thân"
+path "vịt/cánh" "M 420 430 C 470 415 550 430 570 470 C 530 495 460 490 420 430 Z" fill #D89228 #B87319 45 ink #3B3225 3 in "vịt/thân"
+path "vịt/cổ" "M 570 360 C 560 410 600 450 640 440 C 650 410 630 370 610 350 Z" fill #F2B33D #D89228 90 ink #3B3225 4 on "vịt/thân"
+path "vịt/đầu" "M 590 300 C 580 260 630 250 670 270 C 710 290 715 340 670 360 C 630 380 595 340 590 300 Z" fill #F2B33D #E5A435 90 ink #3B3225 4 on "vịt/cổ"
+path "vịt/mảng sáng đầu" "M 610 275 C 630 265 660 275 675 300 C 650 290 620 285 610 275 Z" fill #FFEEBA alpha 0.5 soft 6 in "vịt/đầu"
+path "vịt/mỏ" "M 670 325 C 710 330 735 340 720 355 C 700 365 675 350 670 325 Z" fill #E06D32 #B84716 45 ink #6E3012 4 on "vịt/đầu"
+path "vịt/đường mỏ" "M 670 342 C 695 346 715 350 720 355" ink #7A2E0D 2.5
+path "vịt/mắt" "M 645 305 C 640 300 650 295 655 300 C 660 305 650 310 645 305 Z" fill #221D16
+path "vịt/sáng mắt" "M 648 301 C 650 299 652 301 650 303 Z" fill #FFFFFF
+path "vịt/chân 1" "M 510 520 L 515 570 M 515 570 L 495 580 M 515 570 L 535 580" ink #E06D32 5 brush marker edge #7A3210 2 on "vịt/thân"
+path "vịt/chân 2" "M 545 515 L 555 565 M 555 565 L 535 575 M 555 565 L 575 575" ink #C85A20 5 brush marker edge #6A280D 2 on "vịt/thân"
+path "cỏ/1" "M 320 540 C 315 500 325 480 330 470 M 330 470 C 335 490 345 520 355 542" ink #7C8B67 4 brush brush
+path "cỏ/2" "M 290 545 C 288 510 298 495 305 485 M 305 485 C 312 510 320 530 330 548" ink #60724B 5 brush brush
+path "cỏ/3" "M 690 538 C 695 505 705 490 715 480 M 715 480 C 710 505 700 525 685 540" ink #7C8B67 4 brush brush
+=== nhìn lại
+// 1. Cổ vịt bị phình cục kỳ dị ở ngực trước, tạo khối thừa thãi không tự nhiên.
+// 2. Khớp nối giữa cổ và thân bị gãy khúc, các phần chồng chéo lộn xộn.
+
+path "vịt/thân" "M 360 450 C 330 420 360 390 410 410 C 450 420 550 410 600 380 C 650 350 700 380 680 430 C 660 465 620 505 570 520 C 510 540 400 530 360 450 Z" fill #F2B33D #D89228 60 ink #3B3225 5
+path "vịt/cổ" "M 560 380 C 550 410 580 430 610 420 C 630 400 620 350 600 330 C 580 310 570 350 560 380 Z" fill #F2B33D #D89228 90 ink #3B3225 4 on "vịt/thân"
+path "vịt/đầu" "M 580 270 C 570 230 620 220 660 240 C 700 260 705 310 660 330 C 620 350 585 310 580 270 Z" fill #F2B33D #E5A435 90 ink #3B3225 4 on "vịt/cổ"
+path "vịt/mảng sáng đầu" "M 600 245 C 620 235 650 245 665 270 C 640 260 610 255 600 245 Z" fill #FFEEBA alpha 0.5 soft 6 in "vịt/đầu"
+path "vịt/mỏ" "M 660 295 C 700 300 725 310 710 325 C 690 335 665 320 660 295 Z" fill #E06D32 #B84716 45 ink #6E3012 4 on "vịt/đầu"
+path "vịt/đường mỏ" "M 660 312 C 685 316 705 320 710 325" ink #7A2E0D 2.5
+path "vịt/mắt" "M 635 275 C 630 270 640 265 645 270 C 650 275 640 280 635 275 Z" fill #221D16
+path "vịt/sáng mắt" "M 638 271 C 640 269 642 271 640 273 Z" fill #FFFFFF

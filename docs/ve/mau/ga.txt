@@ -1,0 +1,29 @@
+// pose: a proud hen standing with an S-curved neck, full breast, and fanned tail feathers
+// proportions: body centered at 500,340; head at 560,150; height ~440px (70% of sheet)
+// masses: body ellipse rx=150 ry=110, head circle r=40
+// joints: neck flows smoothly from body, legs start firmly inside the belly
+// light source: from top left (#FFF8E7)
+// palette: sheet #FBF4E4, body golden ochre #E3A335, rust #C47B22, comb/wattle #D9381E, legs #C47B22, ink #5A3815
+paper #FBF4E4
+path "gà/bóng đất" "M 360 530 C 420 510 580 510 640 530 C 580 550 420 550 360 530 Z" fill #5A3815 alpha 0.22 soft 12
+path "gà/đuôi" "M 370 320 C 310 260 270 200 310 170 C 340 210 360 270 390 310 Z" fill #C47B22 #9E4A14 90 ink #5A3815 3
+path "gà/thân" "M 550 210 C 580 190 590 150 560 130 C 530 110 500 150 490 180 C 450 200 400 250 370 320 C 340 390 390 440 470 450 C 550 460 630 420 630 350 C 630 290 590 230 550 210 Z" fill #E3A335 #C47B22 90 ink #5A3815 4
+path "gà/bóng tối" "M 470 340 C 530 390 610 370 630 350 C 630 420 550 460 470 450 C 420 440 380 400 400 360 C 420 380 450 390 470 340 Z" fill #8A4F12 alpha 0.35 soft 10 in "gà/thân"
+path "gà/ánh sáng" "M 470 150 C 500 130 540 130 560 160 C 530 170 500 170 470 150 Z" fill #FFF2B2 alpha 0.45 soft 8 in "gà/thân"
+path "gà/cánh" "M 440 320 C 490 300 540 320 550 370 C 530 410 470 410 440 380 C 420 360 420 330 440 320 Z" fill #D18F28 alpha 0.75 in "gà/thân" ink #5A3815 2
+path "gà/chân xa" "M 460 445 L 450 515 M 450 515 L 430 522 M 450 515 L 455 528 M 450 515 L 470 522" ink #9E621E 3.5 edge #3D220A 1.5 on "gà/thân"
+path "gà/chân gần" "M 520 450 L 515 525 M 515 525 L 495 535 M 515 525 L 515 542 M 515 525 L 535 535" ink #C47B22 4.5 edge #5A3815 2 on "gà/thân"
+path "gà/mào" "M 535 115 C 545 95 565 95 575 110 C 585 95 605 100 605 120 C 615 130 605 150 585 150 C 565 150 545 140 535 115 Z" fill #D9381E #B0260F 90 ink #5A3815 3 on "gà/thân"
+path "gà/mỏ" "M 580 140 C 600 145 620 155 630 165 C 610 170 590 160 580 140 Z" fill #ECA134 ink #5A3815 2.5 on "gà/thân"
+path "gà/mồng cổ" "M 580 165 C 585 180 575 190 565 180 C 565 170 570 165 580 165 Z" fill #D9381E ink #5A3815 2 on "gà/thân"
+path "gà/mắt" "M 570 145 C 575 145 578 150 578 155 C 578 160 575 160 570 160 C 565 160 565 155 565 155 Z" fill #2B1810 on "gà/thân"
+path "gà/chớp mắt" "M 573 148 L 575 150" ink #FFFFFF 2 on "gà/thân"
+=== nhìn lại
+// 1. Chân gà chưa chạm đất vững chắc và bóng đất hơi nhỏ.
+// 2. Đuôi gà hơi thẳng cứng và nhọn, thiếu độ cong mềm mại.
+// 3. Đường cong thân gà ở phần bụng và đuôi cần mượt mà hơn.
+path "gà/bóng đất" "M 340 535 C 410 515 590 515 660 535 C 590 555 410 555 340 535 Z" fill #5A3815 alpha 0.25 soft 14
+path "gà/đuôi" "M 370 320 C 320 260 260 210 280 160 C 310 190 350 250 390 310 Z" fill #C47B22 #9E4A14 90 ink #5A3815 3
+path "gà/thân" "M 550 210 C 580 190 590 150 560 130 C 530 110 500 150 490 180 C 450 200 390 250 370 320 C 340 390 390 450 470 455 C 550 460 630 420 630 350 C 630 290 590 230 550 210 Z" fill #E3A335 #C47B22 90 ink #5A3815 4
+path "gà/chân xa" "M 460 450 L 450 530 M 450 530 L 430 538 M 450 530 L 455 544 M 450 530 L 470 538" ink #9E621E 3.5 edge #3D220A 1.5 on "gà/thân"
+path "gà/chân gần" "M 520 455 L 515 535 M 515 535 L 495 545 M 515 535 L 515 552 M 515 535 L 535 545" ink #C47B22 4.5 edge #5A3815 2 on "gà/thân"

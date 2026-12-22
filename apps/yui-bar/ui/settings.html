@@ -18,7 +18,11 @@
         </label>
         <p class="hint" id="hotkeyNow"></p>
         <label class="check"><input id="voice_on_start" type="checkbox"> Bật nghe giọng nói khi Yui khởi động</label>
-        <label class="check"><input id="live" type="checkbox"> Nói chuyện liên tục với Yui (Live). Tắt thì giữ phím để nói.</label>
+        <p class="hint">Cách nói chuyện</p>
+        <label class="check"><input type="radio" name="talk" value="live"> Live (nói chuyện liền mạch)</label>
+        <label class="check"><input type="radio" name="talk" value="turns"> Giả live (Flash-Lite, nhìn ảnh nét)</label>
+        <label class="check"><input type="radio" name="talk" value="hold"> Giữ phím để nói</label>
+        <p class="hint">Đổi giữa Live và Giả live có tác dụng ngay, Yui vẫn nhớ câu chuyện. Giả live nhìn màn hình rõ hơn nhưng trả lời chậm hơn.</p>
       </fieldset>
       <fieldset>
         <legend>Hình vẽ</legend>

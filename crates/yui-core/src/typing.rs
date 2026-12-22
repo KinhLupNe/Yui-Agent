@@ -111,6 +111,18 @@ pub fn is_vietnamese_ime(exe: &str) -> bool {
     VIETNAMESE_IMES.contains(&exe.to_ascii_lowercase().as_str())
 }
 
+/// Does a field or a cell hold what was typed? What an app makes of it
+/// counts as the same: "20000" shown as "20,000 ₫", a formula as its result.
+pub fn holds(value: &str, typed: &str) -> bool {
+    let (v, t) = (value.trim(), typed.trim());
+    if v == t || t.starts_with('=') && !v.is_empty() {
+        return true;
+    }
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let number = |s: &str| !digits(s).is_empty() && s.chars().all(|c| c.is_ascii_digit() || " .,-+%$₫đ€()".contains(c));
+    number(t) && number(v) && digits(v) == digits(t)
+}
+
 /// Did `text` arrive whole? Compares the field before and after typing:
 /// the text must appear more times after than before. `None` when the
 /// field cannot be read (then only the generic change check applies).
@@ -123,6 +135,29 @@ pub fn landed(before: Option<&str>, after: Option<&str>, text: &str) -> Option<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_holds_what_the_app_made_of_it() {
+        for (v, t) in [
+            ("100", "100"),
+            ("20,000", "20000"),
+            ("20.000 ₫", "20000"),
+            ("3", "=1+2"),
+            (" Táo ", "Táo"),
+        ] {
+            assert!(holds(v, t), "{v} {t}");
+        }
+        for (v, t) in [
+            ("100100", "100"),
+            ("", "100"),
+            ("Tao", "Táo"),
+            ("Táo đỏ", "Táo"),
+            ("", "=1+2"),
+            ("12", "Táo"),
+        ] {
+            assert!(!holds(v, t), "{v} {t}");
+        }
+    }
 
     #[test]
     fn vietnamese_and_surrogates_stay_whole() {

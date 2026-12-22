@@ -1,18 +1,17 @@
 //! The drawing board window (design 7.3, phase 6). The board itself lives
 //! here, in the bar, so it works in every mode: the person draws on it with
 //! the mouse (board.js), and Yui draws on it through yui.exe, which prints
-//! `B ...` lines with places in physical screen pixels. The bar turns those
-//! into board units, draws, and tells yui.exe what is on the board.
+//! `B ...` lines in board units. The bar draws them and tells yui.exe what is
+//! on the board, once for every line.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use yui_core::art::Canvas;
 use yui_core::board::{self, Board, BoardSurface, Fit};
-use yui_core::command::{Command, parse_line};
 use yui_core::frame::{self, Rgb};
 
 #[derive(Default)]
@@ -40,6 +39,7 @@ fn dir() -> Option<PathBuf> {
 }
 
 pub fn open_window(app: &AppHandle) {
+    OPEN.store(true, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("board") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -52,6 +52,7 @@ pub fn open_window(app: &AppHandle) {
         .min_inner_size(640.0, 460.0)
         .build()
     else {
+        OPEN.store(false, Ordering::SeqCst);
         return;
     };
     // A moved window moves its paper: tell yui.exe once the move settles.
@@ -72,7 +73,12 @@ pub fn open_window(app: &AppHandle) {
 
 static MOVES: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the board shows: the window itself is still there for a moment
+/// after it was told to close, and Yui was told it was still open.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
 fn close_window(app: &AppHandle) {
+    OPEN.store(false, Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("board") {
         let _ = w.close();
     }
@@ -111,7 +117,7 @@ fn info(app: &AppHandle) -> Info {
         version: b.version,
         dirty: b.dirty,
         files: files(),
-        open: app.get_webview_window("board").is_some(),
+        open: OPEN.load(Ordering::SeqCst) && app.get_webview_window("board").is_some(),
     }
 }
 
@@ -191,36 +197,61 @@ pub fn from_yui(app: &AppHandle, rest: &str) {
             load(app, arg).unwrap_or_else(|e| format!("lỗi: {e}"))
         }
         "list" => format!("các bảng đã lưu: {}", files().join(", ")),
-        "draw" => draw_physical(app, arg),
+        "draw" => draw_units(app, arg),
+        "halt" => {
+            let n = app.state::<Boards>().board.lock().unwrap().halt();
+            format!("đã ngừng vẽ, bỏ {n} phần chưa vẽ tới")
+        }
         _ => return,
     };
     changed(app, &note);
 }
 
-/// A draw line in physical screen pixels, put on the board.
-fn draw_physical(app: &AppHandle, line: &str) -> String {
-    let Some((vx, vy, vw, vh)) = view(app) else {
-        return "lỗi: bảng vẽ chưa hiện trên màn hình (board open trước)".into();
-    };
-    let k = board::W / vw.max(1.0);
-    let ky = board::H / vh.max(1.0);
-    let f = move |x: f64, y: f64| ((x - vx) * k, (y - vy) * ky);
-    let cmd = match parse_line(line) {
-        Ok(c) => c,
-        Err(e) => return format!("lỗi: {e}"),
-    };
-    let units = match cmd {
-        Command::Draw(s) => match s.mapped(&f, k) {
-            Some(s) => s.to_string(),
-            None => return format!("lỗi: bảng vẽ không có #N ({line})"),
-        },
-        Command::Edit(e) => e.mapped(&f).to_string(),
-        Command::Erase { id } => format!("erase @{id}"),
-        Command::Clear => "clear".into(),
-        other => return format!("lỗi: bảng vẽ không nhận \"{}\"", other.verb()),
-    };
+/// Whether somebody already keeps the picture moving.
+static MOVING: AtomicBool = AtomicBool::new(false);
+
+/// The board's own steady clock, for the hand that draws.
+fn clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// While Yui draws a picture: a new look at the board every moment.
+fn keep_moving(app: &AppHandle) {
+    if MOVING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let on = {
+                let b = app.state::<Boards>();
+                let mut b = b.board.lock().unwrap();
+                b.pass(clock());
+                b.showing()
+            };
+            let _ = app.emit_to("board", "board-frame", ());
+            if !on {
+                break;
+            }
+        }
+        MOVING.store(false, Ordering::SeqCst);
+        // A part that came in between the last look and the end.
+        if app.state::<Boards>().board.lock().unwrap().showing() {
+            keep_moving(&app);
+        }
+    });
+}
+
+/// A draw line in board units, put on the board.
+fn draw_units(app: &AppHandle, line: &str) -> String {
+    if !OPEN.load(Ordering::SeqCst) {
+        return "lỗi: bảng vẽ chưa mở; gọi board op open trước rồi vẽ lại".into();
+    }
     let b = app.state::<Boards>();
-    let r = b.board.lock().unwrap().apply(&units);
+    let r = b.board.lock().unwrap().draw_shown(line);
+    keep_moving(app);
     match r {
         Ok(r) => r,
         Err(e) => format!("lỗi: {e}"),
@@ -244,7 +275,11 @@ pub fn board_image(app: AppHandle, w: u32, h: u32, scale: f64) -> Result<String,
         scale: scale.clamp(0.5, 4.0),
         text: |t: &str, px: f64, bold: bool| text_mask(t, px, bold),
     };
-    app.state::<Boards>().board.lock().unwrap().render(&mut c, &mut s);
+    app.state::<Boards>()
+        .board
+        .lock()
+        .unwrap()
+        .render_at(&mut c, &mut s, clock());
     let mut rgb = Vec::with_capacity(w * h * 3);
     for p in &c.px {
         rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
@@ -319,6 +354,7 @@ pub fn board_new(app: AppHandle) {
 /// The window closed: Yui must stop drawing on it.
 #[tauri::command]
 pub fn board_closed(app: AppHandle) {
+    OPEN.store(false, Ordering::SeqCst);
     *app.state::<Boards>().view.lock().unwrap() = None;
     changed(&app, "người dùng đóng bảng vẽ");
 }

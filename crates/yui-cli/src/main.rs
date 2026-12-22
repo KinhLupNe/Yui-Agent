@@ -13,9 +13,13 @@ use std::process::ExitCode;
 #[cfg(windows)]
 mod ask;
 #[cfg(windows)]
+mod hands;
+#[cfg(windows)]
 mod listen;
 #[cfg(windows)]
 mod live;
+#[cfg(windows)]
+mod world;
 
 const HELP: &str = "\
 yui: tay, não và mắt của Yui (giai đoạn 3)
@@ -77,6 +81,9 @@ struct Args {
     before: Option<String>,
     keep: bool,
     bar: bool,
+    draw: bool,
+    turns: bool,
+    no_mic: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -86,6 +93,9 @@ fn parse_args() -> Result<Args, String> {
     while let Some(s) = it.next() {
         let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} cần một giá trị"));
         match s.as_str() {
+            "--draw" => a.draw = true,
+            "--turns" => a.turns = true,
+            "--no-mic" => a.no_mic = true,
             "--target" => a.target = Some(val("--target")?),
             "--hwnd" => {
                 let v = val("--hwnd")?;
@@ -173,6 +183,8 @@ fn main() -> ExitCode {
         "listen" => listen::main(&args),
         #[cfg(windows)]
         "live" => live::main(&args),
+        #[cfg(windows)]
+        "hands" => hands::hands_once(&args),
         #[cfg(not(windows))]
         "listen" | "live" => platform::main(&args),
         "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),

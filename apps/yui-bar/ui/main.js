@@ -14,6 +14,7 @@ const status = document.getElementById("status");
 const mic = document.getElementById("mic");
 const bars = [...document.querySelectorAll("#wave i")];
 const tool = document.getElementById("tool");
+const job = document.getElementById("job");
 
 // Live mode (design 8): one conversation with Yui, who hears, sees the
 // screen and works. "fallback": speak or type a request, yui ask runs it.
@@ -22,6 +23,8 @@ let mode = "live";
 const LIVE_QUIET_MS = 20000;
 let quietTimer = null;
 let liveWorking = false;
+// Live in turns ("giả live"): the same talk, another way inside.
+let turns = false;
 
 let state = "idle";
 let fadeTimer = null;
@@ -36,7 +39,8 @@ let lastByVoice = false;
 
 function placeholder() {
   if (mode === "live") {
-    input.placeholder = voice ? "Cứ nói chuyện với Yui, hoặc gõ..." : "Gõ để nói với Yui...";
+    const how = turns ? "Giả live" : "Live";
+    input.placeholder = voice ? `${how}: cứ nói chuyện với Yui, hoặc gõ...` : `${how}: gõ để nói với Yui...`;
   } else {
     input.placeholder = voice ? "Nói hoặc gõ để nhờ Yui..." : "Nhờ Yui làm gì đó...";
   }
@@ -317,6 +321,11 @@ listen("voice-mode", ({ payload }) => {
   }
 });
 
+listen("talk-turns", ({ payload }) => {
+  turns = Boolean(payload);
+  placeholder();
+});
+
 listen("live-user", ({ payload }) => {
   input.value = String(payload);
   voiceOwned = true;
@@ -326,6 +335,10 @@ listen("live-user", ({ payload }) => {
 listen("live-yui", ({ payload }) => {
   show(`💬 ${payload}`);
   liveQuiet();
+});
+
+listen("live-job", ({ payload }) => {
+  job.textContent = String(payload);
 });
 
 listen("live-tool", ({ payload }) => {

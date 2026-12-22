@@ -18,17 +18,13 @@ use crate::desktop;
 use crate::input;
 use crate::state::{self, Halt};
 use yui_core::coords::Desktop;
-use yui_core::motion::{Flight, Speed, TICK_MS, pixel};
+use yui_core::motion::{self, Flight, Settle, Speed, TICK_MS, pixel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlyError {
     Halted(Halt),
     Failed(String),
 }
-
-/// After the flight the pointer may be this far off (rounding of absolute
-/// coordinates) and gets a final nudge; further off is an error.
-const READBACK_SLOP_PX: i32 = 2;
 
 struct Timer(Option<HANDLE>);
 
@@ -99,12 +95,13 @@ impl FlightJob {
 
 /// Start flying the real pointer to `to` (physical pixels). Returns at once;
 /// the caller checks things in parallel and then [`FlightJob::wait`]s.
-pub fn launch(desk: &Desktop, to: (i32, i32), speed: Speed) -> FlightJob {
+pub fn launch(desk: &Desktop, to: (i32, i32), speed: Speed, drag: bool) -> FlightJob {
     let (fx, fy) = desktop::cursor();
     let from = (fx as f64, fy as f64);
     let target = (to.0 as f64, to.1 as f64);
     let scale = desk.scale_at(target.0, target.1).max(desk.scale_at(from.0, from.1));
-    let flight = Flight::new(from, target, scale, speed);
+    let mut flight = Flight::new(from, target, scale, speed);
+    flight.drag = drag;
     let desk = desk.clone();
     let handle = std::thread::Builder::new()
         .name("yui-mover".into())
@@ -151,31 +148,32 @@ fn run(desk: &Desktop, flight: Flight, to: (i32, i32)) -> Result<(), FlyError> {
     result
 }
 
-/// Fly and read the pointer back (design 4.7). Returns where it really is.
-pub fn fly(desk: &Desktop, to: (i32, i32), speed: Speed) -> Result<(i32, i32), FlyError> {
-    launch(desk, to, speed).wait()?;
-    settle(desk, to)
-}
-
-/// Read back after a flight; nudge a pixel or two if absolute rounding left
-/// the pointer just off; refuse if it is far off (clipped, captured, or the
-/// user moved it).
+/// Read back after a flight until the pointer is on the exact pixel: Windows
+/// may take a moment, and absolute rounding can leave it just off. Nothing
+/// is pressed when it does not get there in time.
 pub fn settle(desk: &Desktop, to: (i32, i32)) -> Result<(i32, i32), FlyError> {
-    if let Some(h) = state::halted() {
-        return Err(FlyError::Halted(h));
+    let t0 = Instant::now();
+    let mut asked = t0;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    loop {
+        if let Some(h) = state::halted() {
+            return Err(FlyError::Halted(h));
+        }
+        let at = desktop::cursor();
+        let off = (at.0 - to.0).abs().max((at.1 - to.1).abs());
+        match motion::settle(off, ms(t0), ms(asked)) {
+            Settle::There => return Ok(at),
+            Settle::Wait => std::thread::sleep(Duration::from_millis(2)),
+            Settle::Nudge => {
+                input::move_to(desk, to.0, to.1).map_err(FlyError::Failed)?;
+                asked = Instant::now();
+            }
+            Settle::GiveUp => {
+                return Err(FlyError::Failed(format!(
+                    "chuột không tới được đúng điểm: dừng ở {},{} thay vì {},{}, nên chưa bấm. Có thể một app đang giam chuột hoặc chuột đang bị kéo đi; nhìn hình mới, đóng hoặc thoát app đó rồi thử lại",
+                    at.0, at.1, to.0, to.1
+                )));
+            }
+        }
     }
-    let at = desktop::cursor();
-    let off = (at.0 - to.0).abs().max((at.1 - to.1).abs());
-    if off == 0 {
-        return Ok(at);
-    }
-    if off <= READBACK_SLOP_PX {
-        input::move_to(desk, to.0, to.1).map_err(FlyError::Failed)?;
-        std::thread::sleep(Duration::from_millis(2));
-        return Ok(desktop::cursor());
-    }
-    Err(FlyError::Failed(format!(
-        "chuột dừng ở {},{} thay vì {},{} (bị giam vùng hoặc ngoài màn hình)",
-        at.0, at.1, to.0, to.1
-    )))
 }

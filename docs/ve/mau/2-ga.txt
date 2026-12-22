@@ -1,0 +1,34 @@
+// gà mái vàng mập mạp đứng nghiêng trái, mào đỏ tươi, đuôi xòe cao; sáng từ trên trái; vàng nghệ, nâu ấm, đỏ cờ, nền cỏ rêu
+paper #FAF2E4
+path "nền/mảng" "M 120 180 C 300 80 700 70 880 160 C 950 300 920 480 820 540 C 600 600 300 590 140 510 C 60 400 50 280 120 180 Z" wash #E4ECBE alpha 0.75 under "gà/thân"
+path "nền/đất" "M 140 500 C 340 470 660 470 860 500 C 780 560 240 565 140 500 Z" wash #DBC59E alpha 0.85 under "gà/thân"
+path "gà/bóng" "M 320 505 C 440 485 660 485 760 505 C 680 535 400 535 320 505 Z" fill #5A4028 alpha 0.35 soft 10 under "gà/thân"
+many "gà/đuôi" "feather" along "M 610 320 C 650 250 690 180 730 140" count 8 size 210 140 turn -40 20 rows 2 gap 28 vary 0.3 fill #3D2214 #1D2E24 45 ink #20120A 3.5 under "gà/thân"
+path "gà/chân xa" "M 530 460 L 545 515 M 545 515 L 515 530 M 545 515 L 545 538 M 545 515 L 575 530" ink #EE9A1E 11 brush marker edge #4A2810 2.5 on "gà/thân" under "gà/thân"
+path "gà/chân gần" "M 445 465 L 435 520 M 435 520 L 400 532 M 435 520 L 430 542 M 435 520 L 465 534" ink #F4B02A 12 brush marker edge #4A2810 2.5 on "gà/thân" under "gà/thân"
+body "gà/thân" "640,340,75 530,375,115 415,335,102 365,245,64 395,168,52" blend 32 fill #E89B38 #C26B22 80 round ink #4A2810 5
+path "gà/bụng" "M 330 280 C 340 370 380 445 510 475 C 430 495 335 440 320 350 C 315 310 320 290 330 280 Z" fill #FDF2D6 alpha 0.9 soft 12 in "gà/thân"
+many "gà/lông cổ" "feather" along "M 360 210 C 350 260 365 310 380 340" count 9 size 65 45 turn 80 100 rows 2 gap 18 vary 0.3 fill #E07B22 #C05815 0 ink #4A2810 2 in "gà/thân"
+many "gà/vảy ngực" "scale" along "M 345 310 C 370 370 420 430 490 455" count 8 size 32 22 rows 3 gap 20 turn 35 vary 0.4 ink #D8822B 2 alpha 0.75 in "gà/thân"
+body "gà/cánh" "450,335,46 540,360,56 610,365,30" fill #C6621D #923B0E 60 round ink #4A2810 4
+many "gà/lông cánh dài" "feather" along "M 480 370 L 630 380" count 7 size 130 90 turn 12 -2 vary 0.2 fill #8C340B #5C1F05 0 ink #3A1B0A 2.5 in "gà/cánh"
+many "gà/lông cánh ngắn" "scale" along "M 440 310 C 490 305 550 325 590 350" count 7 size 48 34 rows 3 gap 20 turn 65 vary 0.3 fill #E89535 #B8591A 0 ink #4A2810 2 in "gà/cánh"
+path "gà/mỏ" "M 350 162 C 320 165 295 178 280 192 C 305 198 335 198 355 190 Z" fill #F7B52C #C97711 90 ink #4A2810 3.5 on "gà/thân"
+path "gà/kẽ mỏ" "M 288 190 C 310 186 335 184 355 185" ink #4A2810 2 on "gà/mỏ"
+path "gà/mào" "M 368 152 C 360 120 375 90 395 85 C 410 82 418 102 428 92 C 438 85 448 108 452 118 C 440 148 405 152 368 152 Z" fill #E03226 #9E1710 90 round ink #4A2810 3.5 on "gà/thân"
+path "gà/yếm" "M 338 192 C 318 205 315 228 332 238 C 348 245 358 222 355 194 Z" fill #DC2B20 #9B130B 90 round ink #4A2810 3 on "gà/thân"
+eye "gà/mắt" 380,165 13 iris #DA7D18 look -1,0 lid #E03226
+many "nền/cỏ trái" "blade" along "M 150 535 C 230 520 310 525 360 540" count 12 size 85 55 turn -105 -75 vary 0.7 fill #769343 #4F6D27 0
+many "nền/cỏ phải" "blade" along "M 670 540 C 740 525 820 530 890 545" count 11 size 70 90 turn -100 -75 vary 0.7 fill #87A54C #5A772D 0
+many "nền/hạt thóc" "drop" along "M 280 530 C 330 525 380 530 420 535" count 8 size 14 10 turn 80 110 vary 0.4 fill #F4C453 ink #7A5210 1.5
+=== nhìn lại
+// 1. Mắt dùng đường `eye` tiêu chuẩn giúp ánh nhìn tự nhiên, lanh lợi và giàu sức sống hơn các mảnh ghép thủ công.
+// 2. Mảng cánh gà cũ bị trũng xuống như hốc chìm trên thân, cần dựng lại dáng cánh phồng mềm kiêu hãnh.
+// 3. Đường mào và yếm cần uốn lại nhịp uốn gợn tròn, ôm sát vóc đầu gà.
+
+eye "gà/mắt" 380,162 13 iris #D97316 look -2,1 lid #DA2E20
+body "gà/cánh" "435,330,52 525,355,58 600,360,32" blend 28 fill #D87024 #A04212 60 round ink #4A2810 4.5 brush ink
+many "gà/lông cánh ngắn" "scale" along "M 425 315 C 475 305 535 320 575 345" count 8 size 42 30 turn 55 55 rows 3 gap 18 vary 0.30 fill #EE9A36 #BA5E19 0 ink #4A2810 2 brush ink in "gà/cánh"
+many "gà/lông cánh dài" "feather" along "M 465 365 L 615 375" count 7 size 135 90 turn 10 -4 rows 1 gap 0 vary 0.20 fill #8C340B #5C1F05 0 ink #3A1B0A 2.5 brush ink in "gà/cánh"
+path "gà/mào" "M 362 152 C 355 115 375 80 400 78 C 418 78 424 98 434 88 C 444 80 458 98 456 122 C 442 148 402 154 362 152 Z" fill #E23628 #A21810 90 round ink #4A2810 3.5 brush ink on "gà/thân"
+path "gà/yếm" "M 335 190 C 312 205 310 232 330 242 C 348 248 358 222 355 192 Z" fill #DC2B20 #9B130B 90 round ink #4A2810 3 brush ink on "gà/thân"

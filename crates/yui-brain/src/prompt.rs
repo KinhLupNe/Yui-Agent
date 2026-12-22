@@ -17,6 +17,7 @@ type "one line of text"                   (types at the caret)
 type #N "text"                            (fills field #N; replaces its content)
 press Ctrl+L | press Enter | press Alt+F4 (keys: A-Z 0-9 F1-F24 Enter Tab Esc Backspace Delete Home End PageUp PageDown Left Up Right Down Space; modifiers Ctrl Shift Alt Win)
 open "Chrome" | open "https://example.com" | open "C:\folder"
+window "title or app" aside               (move or resize any window, never by dragging its title bar: aside left right top bottom top-left top-right bottom-left bottom-right center other max min restore front; no name = the current window)
 wait 500                                  (milliseconds, only when an app needs time)
 say "short message to the user, in Vietnamese"   (shown as a caption on the screen)
 confirm "what you are about to do"        (before anything irreversible: sending, deleting, paying, posting)
@@ -33,6 +34,7 @@ text X Y "text" | text X Y W "text"       text right on the screen, with a shado
 platter X1 Y1 X2 Y2                       a frosted glass panel (top-left, bottom-right) to put text on
 Text size for card and text, after the text: largetitle title1 title2 title3 headline callout subheadline footnote caption1 caption2, and bold.
 circle X Y R  |  line X1 Y1 X2 Y2         basic shapes
+circle X Y W H  |  highlight X Y W H      an oval around that box / highlighter over exactly that box (a line of text)
 erase @id  |  clear                       remove one shape / all
 wait "what to do"                        guide: wait for the user to do the shown step
 Numbers are separated by spaces: step 1 727 95 "File", not 727,95. Shapes take an optional colour last: accent red green blue yellow orange white secondary #RRGGBB. The bottom 140 pixels of the screen image are kept for Yui's captions, and a 60 pixel band at the top centre for Yui's status pill: do not draw there. Units are screen image pixels.

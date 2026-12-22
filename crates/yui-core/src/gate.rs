@@ -110,6 +110,13 @@ pub struct Context<'a> {
     pub element: Option<&'a Element>,
 }
 
+/// The word on a control that makes clicking it irreversible or
+/// outward-facing ("Gửi", "Xoá", "Pay"), if any.
+pub fn sensitive(name: &str) -> Option<&'static str> {
+    let name = fold(name);
+    SENSITIVE.iter().find(|w| has_word(&name, w)).copied()
+}
+
 /// Local rules for one command.
 pub fn assess(cmd: &Command, ctx: &Context) -> Risk {
     let app = fold(&format!("{} {}", ctx.window_title, ctx.exe));
@@ -127,11 +134,10 @@ pub fn assess(cmd: &Command, ctx: &Context) -> Risk {
     }
     match cmd {
         Command::Click { .. } | Command::Drag { .. } | Command::Up { .. } => {
-            if let Some(e) = ctx.element {
-                let name = fold(&e.name);
-                if let Some(w) = SENSITIVE.iter().find(|w| has_word(&name, w)) {
-                    risk = risk.max(Risk::Confirm(format!("bấm \"{}\" ({w})", e.name)));
-                }
+            if let Some(e) = ctx.element
+                && let Some(w) = sensitive(&e.name)
+            {
+                risk = risk.max(Risk::Confirm(format!("bấm \"{}\" ({w})", e.name)));
             }
         }
         Command::Press { chord } => {

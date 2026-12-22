@@ -4,7 +4,7 @@
 
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
-const FIELDS = ["voice_on_start", "live", "show_in_capture", "start_with_windows"];
+const FIELDS = ["voice_on_start", "show_in_capture", "start_with_windows"];
 
 async function load() {
   const v = await invoke("settings_get");
@@ -15,6 +15,8 @@ async function load() {
     ? `Đang dùng: ${v.hotkey_now}. Để trống để Yui tự chọn (Ctrl+Alt+Y, Win+Alt+Y hoặc Ctrl+Shift+Y).`
     : "Chưa đăng ký được phím nào: bấm icon Yui ở khay để mở thanh lệnh.";
   for (const f of FIELDS) $(f).checked = !!s[f];
+  const talk = s.talk || (s.live === false ? "hold" : "live");
+  for (const r of document.getElementsByName("talk")) r.checked = r.value === talk;
   $("draw_fade_s").value = s.draw_fade_s;
   $("keys").textContent =
     v.keys > 0 ? `Yui tìm thấy ${v.keys} khoá trong biến môi trường.` : "Chưa có khoá nào: Yui chưa nói chuyện được.";
@@ -29,6 +31,7 @@ $("form").addEventListener("submit", async (e) => {
     draw_fade_s: Math.max(0, Math.min(600, Number($("draw_fade_s").value) || 0)),
   };
   for (const f of FIELDS) settings[f] = $(f).checked;
+  settings.talk = [...document.getElementsByName("talk")].find((r) => r.checked)?.value || "live";
   const st = $("status");
   try {
     st.className = "";

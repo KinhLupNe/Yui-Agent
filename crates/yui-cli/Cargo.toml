@@ -21,3 +21,7 @@ serde_json.workspace = true
 # SQLite compiled in (see yui-brain).
 default = ["sqlite-bundled"]
 sqlite-bundled = ["yui-brain/sqlite-bundled"]
+
+[dev-dependencies]
+kurbo = { version = "0.13", default-features = false, features = ["std"] }
+png = "0.18.1"

@@ -22,6 +22,7 @@
 
 use crate::draw::{self, Shape};
 use crate::keys::{self, Chord};
+use crate::place::{self, Place};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +80,10 @@ pub enum Command {
         target: Option<u32>,
         text: String,
     },
+    /// Cells from the pointer's cell on: one text per cell, row by row.
+    Fill {
+        rows: Vec<Vec<String>>,
+    },
     Press {
         chord: Chord,
     },
@@ -93,6 +98,12 @@ pub enum Command {
     /// Open an app, a URL or a folder (ShellExecute, design 4.1 step A).
     Open {
         what: String,
+    },
+    /// Put a window somewhere: `window "Bảng vẽ" aside`. None = the window
+    /// being worked on. Asks Windows directly: no mouse, any window.
+    Window {
+        name: Option<String>,
+        to: Place,
     },
     /// Say something to the user (printed now, spoken in phase 4).
     Say {
@@ -134,9 +145,11 @@ impl Command {
             Command::Drag { .. } => "drag",
             Command::Scroll { .. } => "scroll",
             Command::Type { .. } => "type",
+            Command::Fill { .. } => "fill",
             Command::Press { .. } => "press",
             Command::Wait { .. } | Command::WaitUser { .. } => "wait",
             Command::Open { .. } => "open",
+            Command::Window { .. } => "window",
             Command::Say { .. } => "say",
             Command::Done { .. } => "done",
             Command::Confirm { .. } => "confirm",
@@ -150,6 +163,8 @@ impl Command {
                 draw::Edit::Copy => "copy",
                 draw::Edit::Cut => "cut",
                 draw::Edit::Paste { .. } => "paste",
+                draw::Edit::Group(_) => "group",
+                draw::Edit::Paper(_) => "paper",
             },
         }
     }
@@ -216,6 +231,13 @@ impl fmt::Display for Command {
                 Some(t) => write!(f, "scroll {t} {notches}"),
                 None => write!(f, "scroll {notches}"),
             },
+            Command::Fill { rows } => {
+                write!(f, "fill")?;
+                for r in rows {
+                    write!(f, " {}", quote(&r.join(" | ")))?;
+                }
+                Ok(())
+            }
             Command::Type { target, text } => match target {
                 Some(n) => write!(f, "type #{n} {}", quote(text)),
                 None => write!(f, "type {}", quote(text)),
@@ -224,6 +246,10 @@ impl fmt::Display for Command {
             Command::Wait { ms } => write!(f, "wait {ms}"),
             Command::WaitUser { hint } => write!(f, "wait {}", quote(hint)),
             Command::Open { what } => write!(f, "open {}", quote(what)),
+            Command::Window { name, to } => match name {
+                Some(n) => write!(f, "window {} {to}", quote(n)),
+                None => write!(f, "window {to}"),
+            },
             Command::Say { text } => write!(f, "say {}", quote(text)),
             Command::Done { summary } => write!(f, "done {}", quote(summary)),
             Command::Confirm { what } => write!(f, "confirm {}", quote(what)),
@@ -245,6 +271,8 @@ pub const MAX_WAIT_MS: u32 = 60_000;
 pub const MAX_SCROLL: i32 = 50;
 /// The longest `type` text, in characters.
 pub const MAX_TYPE_CHARS: usize = 5_000;
+/// Most cells one `fill` may write.
+pub const MAX_FILL_CELLS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -292,6 +320,26 @@ pub fn parse_script(text: &str) -> Result<Vec<Line>, ParseError> {
 pub fn parse_line(line: &str) -> Result<Command, String> {
     if line.contains(['\n', '\r']) {
         return Err("mỗi dòng chỉ một lệnh".into());
+    }
+    // Pictures have a language of their own inside the quotes.
+    match line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "path" | "body" | "many" => {
+            return crate::pic::parse(line).map(|p| Command::Draw(draw::Shape::Path(Box::new(p))));
+        }
+        "group" => return crate::pic::parse_group(line).map(|g| Command::Edit(draw::Edit::Group(g))),
+        "paper" => {
+            let c = line.split_whitespace().nth(1).unwrap_or("");
+            return draw::parse_color(c)
+                .map(|_| Command::Edit(draw::Edit::Paper(c.to_string())))
+                .ok_or_else(|| "paper: cần một màu, ví dụ paper #FFF8EC".into());
+        }
+        _ => {}
     }
     let tokens = tokenize(line)?;
     let Some((verb, args)) = tokens.split_first() else {
@@ -363,6 +411,24 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             check_type_text(&text)?;
             Command::Type { target, text }
         }
+        "fill" => {
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while let Some(Tok::Str(r)) = a.peek() {
+                rows.push(r.split('|').map(|c| c.trim().to_string()).collect());
+                a.pos += 1;
+            }
+            if rows.is_empty() {
+                return Err("fill: thiếu dữ liệu; mỗi hàng một chuỗi, các ô cách nhau bằng |".into());
+            }
+            let cells: usize = rows.iter().map(Vec::len).sum();
+            if cells > MAX_FILL_CELLS {
+                return Err(format!("fill: tối đa {MAX_FILL_CELLS} ô mỗi lần, chia ra nhiều lần"));
+            }
+            for c in rows.iter().flatten().filter(|c| !c.is_empty()) {
+                check_type_text(c)?;
+            }
+            Command::Fill { rows }
+        }
         "press" => {
             let Some(w) = a.opt_word() else {
                 return Err("press: thiếu phím, ví dụ press Ctrl+L".into());
@@ -391,6 +457,20 @@ pub fn parse_line(line: &str) -> Result<Command, String> {
             }
             Command::Open {
                 what: what.trim().to_string(),
+            }
+        }
+        "window" => {
+            let name = match a.peek() {
+                Some(Tok::Str(_)) => Some(a.string("window")?.trim().to_string()).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let mut words = Vec::new();
+            while let Some(w) = a.opt_word() {
+                words.push(w);
+            }
+            Command::Window {
+                name,
+                to: place::parse(&words)?,
             }
         }
         "say" => Command::Say { text: a.string("say")? },
@@ -686,6 +766,17 @@ mod tests {
 
     fn bad(s: &str) -> String {
         parse_line(s).expect_err(s)
+    }
+
+    #[test]
+    fn fill_reads_rows_of_cells() {
+        let c = parse_line("fill \"Tên | Giá\" \"Táo | 20000\" \"Cam | \"").unwrap();
+        let Command::Fill { rows } = &c else { panic!("{c}") };
+        assert_eq!(rows[1], ["Táo", "20000"]);
+        assert_eq!(rows[2], ["Cam", ""]);
+        assert_eq!(parse_line(&c.to_string()).unwrap(), c);
+        assert!(parse_line("fill").is_err());
+        assert!(c.has_effect());
     }
 
     #[test]

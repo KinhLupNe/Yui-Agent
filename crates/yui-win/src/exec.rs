@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::TRUE;
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::core::BOOL;
 
 use crate::capture::Eyes;
@@ -22,7 +23,7 @@ use crate::layer1;
 use crate::mover::{self, FlyError};
 use crate::overlay;
 use crate::shell;
-use crate::state::{self, Control, Halt, PillKind};
+use crate::state::{self, Control, Halt, PillKind, Using};
 use crate::uia::{self, Uia};
 use yui_core::command::{Button, Command, Line, Target};
 use yui_core::coords::{Desktop, Frame, IMAGE_LONG_SIDE};
@@ -30,6 +31,7 @@ use yui_core::draw::Shape;
 use yui_core::gate::{self, Risk};
 use yui_core::log::{Event, Log, Space, Stage};
 use yui_core::motion::{Flight, Speed};
+use yui_core::place::Place;
 use yui_core::table::{self, Element};
 use yui_core::typing::{self, Method};
 use yui_core::verify::{Expect, SCHEDULE_MS, Verdict, Verifier};
@@ -111,7 +113,7 @@ pub struct Report {
     pub note: Option<String>,
 }
 
-enum Fail {
+pub(crate) enum Fail {
     Halt(Halt),
     Error(String),
 }
@@ -156,7 +158,7 @@ pub struct Session {
     pub frame: Frame,
     pub target: Win,
     pub table: Vec<Element>,
-    uia: Uia,
+    pub(crate) uia: Uia,
     opts: Options,
     log: Log,
     run_id: String,
@@ -166,7 +168,7 @@ pub struct Session {
     /// The current line already clicked, pressed or typed something.
     effect: bool,
     /// A Vietnamese IME (UniKey, EVKey...) runs: non-ASCII text is pasted.
-    ime: bool,
+    pub(crate) ime: bool,
     /// Approval to ask before the next action with an effect.
     pending_confirm: Option<String>,
     /// Screen frames of the target's monitor (None if capture failed).
@@ -177,6 +179,8 @@ pub struct Session {
     last_action: Option<Instant>,
     /// The element an `X,Y` target was pulled onto, for the report.
     snapped: Option<u32>,
+    /// The last click: when and where.
+    clicked: Option<(Instant, (i32, i32))>,
 }
 
 /// How one line ended.
@@ -233,6 +237,7 @@ impl Session {
             eyes_error: None,
             last_action: None,
             snapped: None,
+            clicked: None,
         })
         .map(|mut s| {
             s.watch();
@@ -281,6 +286,17 @@ impl Session {
     /// The newest screen frame as JPEG (waits up to `wait` for the first).
     pub fn screenshot(&self, wait: Duration) -> Option<Vec<u8>> {
         self.eyes.as_ref()?.latest_jpeg(wait).map(|(j, _)| j)
+    }
+
+    /// The newest frame with Yui's own drawings on it, as the user sees the
+    /// screen (the drawings are hidden from capture).
+    pub fn as_seen(&self, wait: Duration) -> Option<Vec<u8>> {
+        self.screenshot(wait)?;
+        let k = self.eyes.as_ref()?.frames().latest()?;
+        match layer1::onto(&k.frame) {
+            Some(f) => yui_core::frame::jpeg(&f, yui_core::frame::JPEG_QUALITY).ok(),
+            None => yui_core::frame::jpeg(&k.frame, yui_core::frame::JPEG_QUALITY).ok(),
+        }
     }
 
     /// Wait until the screen shows a change made after the last action
@@ -418,6 +434,15 @@ impl Session {
             return Err("đã dừng hẳn".into());
         }
         focus::focus(self.target)?;
+        self.begin_quiet()
+    }
+
+    /// The same without bringing the target forward: for drawing and for
+    /// moving windows, which leave the apps where they are.
+    pub fn begin_quiet(&mut self) -> Result<(), String> {
+        if state::control() == Control::Stopped {
+            return Err("đã dừng hẳn".into());
+        }
         state::set_control(Control::Driving);
         overlay::show(true);
         if let Some(e) = &self.eyes {
@@ -478,9 +503,9 @@ impl Session {
         self.effect = false;
         self.emit(Stage::Received, None, None, None);
         let r = self.ready(&line.command).and_then(|_| {
-            state::set_acting(true);
+            state::set_using(self.uses(&line.command));
             let r = self.gate(&line.command).and_then(|_| self.line(&line.command));
-            state::set_acting(false);
+            state::set_using(state::Using::Nothing);
             r
         });
         match r {
@@ -605,7 +630,7 @@ impl Session {
 
     /// The approval pill: Tab approves; any other input, or time running
     /// out, cancels. Never approves by itself.
-    fn approval(&mut self, what: &str) -> Result<(), Fail> {
+    pub(crate) fn approval(&mut self, what: &str) -> Result<(), Fail> {
         state::set_confirm(state::Confirm::Waiting);
         let t0 = Instant::now();
         let total = Duration::from_secs(gate::CONFIRM_SECONDS);
@@ -652,10 +677,12 @@ impl Session {
     /// while the model was thinking. Still busy with it (input in the last
     /// TOUCH_QUIET_MS) means pause; otherwise bring the target back in front.
     fn ready(&mut self, cmd: &Command) -> Result<(), Fail> {
-        if !cmd.has_effect() {
+        // Moving a window uses neither the mouse nor the focus.
+        if !cmd.has_effect() || matches!(cmd, Command::Window { .. }) {
             return Ok(());
         }
-        if hook::ms_since_touch() < TOUCH_QUIET_MS {
+        let quiet = if self.opts.table { TOUCH_QUIET_MS } else { 400 };
+        if hook::ms_since(self.uses(cmd)) < quiet {
             state::pause();
             return Err(Fail::Halt(Halt::Paused));
         }
@@ -663,6 +690,31 @@ impl Session {
             focus::focus(self.target).map_err(Fail::Error)?;
         }
         Ok(())
+    }
+
+    /// What a line uses: only there the user's own hand is in the way. A
+    /// planned task (with a table) keeps the old rule, anything pauses it.
+    fn uses(&self, cmd: &Command) -> Using {
+        match cmd {
+            _ if self.opts.table => Using::Both,
+            Command::Type { .. } | Command::Fill { .. } | Command::Press { .. } => Using::Keys,
+            Command::Click { .. }
+            | Command::Move { .. }
+            | Command::Down { .. }
+            | Command::Up { .. }
+            | Command::Drag { .. }
+            | Command::Scroll { .. } => Using::Mouse,
+            _ => Using::Nothing,
+        }
+    }
+
+    pub(crate) fn speed(&self) -> Speed {
+        self.opts.speed
+    }
+
+    /// Something was done just now: the next picture has to be newer.
+    pub(crate) fn acted(&mut self) {
+        self.last_action = Some(Instant::now());
     }
 
     /// Let a paused session drive again (the user said so).
@@ -703,19 +755,26 @@ impl Session {
             }
         };
         if !self.desk.on_screen(p.0, p.1) {
-            return Err(format!("{t} ở {:.0},{:.0} nằm ngoài mọi màn hình", p.0, p.1));
+            return Err(format!(
+                "{t} ở {:.0},{:.0} nằm ngoài mọi màn hình; chỉ lại trong khung hình đang thấy",
+                p.0, p.1
+            ));
         }
         Ok(((p.0.round() as i32, p.1.round() as i32), e))
     }
 
     /// The Frame Fence (design 4.5), checked before every action.
-    fn fence(&self, element: Option<&Element>) -> Result<(), String> {
+    pub(crate) fn fence(&self, element: Option<&Element>) -> Result<(), String> {
         if desktop::desktop() != self.desk {
-            return Err("màn hình vừa đổi bố cục, độ phân giải hoặc scale".into());
+            return Err("màn hình vừa đổi bố cục, độ phân giải hoặc tỉ lệ; nhìn hình mới rồi chỉ lại".into());
         }
         let fg = focus::foreground();
         if fg != self.target && focus::pid_of(fg) != focus::pid_of(self.target) {
-            return Err(format!("cửa sổ đang focus đã đổi sang \"{}\"", focus::title(fg)));
+            return Err(format!(
+                "cửa sổ ở trên cùng đã đổi sang \"{0}\". Làm trong cửa sổ đó, hoặc đưa cửa sổ cũ lên lại: window \"{1}\" front",
+                focus::title(fg),
+                focus::title(self.target)
+            ));
         }
         if fg != self.target {
             focus::check_access(fg)?;
@@ -733,7 +792,7 @@ impl Session {
         if matches!(t, Target::Image { .. }) {
             self.snapped = e.as_ref().map(|e| e.id);
         }
-        let job = mover::launch(&self.desk, to, speed);
+        let job = mover::launch(&self.desk, to, speed, input::left_held());
         self.emit(
             Stage::FlightStart,
             Some((to.0 as f64, to.1 as f64)),
@@ -753,9 +812,20 @@ impl Session {
         Ok((at, e))
     }
 
-    fn click_here(&mut self, button: Button, double: bool) -> Result<(), Fail> {
+    pub(crate) fn click_here(&mut self, button: Button, double: bool) -> Result<(), Fail> {
         input::modifier_guard()?;
         let at = desktop::cursor();
+        // Two clicks on one spot are two clicks, never a double one.
+        // SAFETY: reads a system setting.
+        let double_ms = unsafe { GetDoubleClickTime() } as u64;
+        if let Some((t, p)) = self.clicked
+            && (p.0 - at.0).abs() < 8
+            && (p.1 - at.1).abs() < 8
+        {
+            let gone = t.elapsed().as_millis() as u64;
+            sleep_checked((double_ms + 60).saturating_sub(gone))?;
+        }
+        self.clicked = Some((Instant::now(), at));
         for k in 0..if double { 2 } else { 1 } {
             if k > 0 {
                 sleep_checked(70)?;
@@ -776,7 +846,12 @@ impl Session {
         let mut expect = Expect::AnyChange;
         // The baseline is taken just before the first effect.
         let mut verifier: Option<Verifier> = None;
-        let verify = self.opts.verify && cmd.has_effect() && !matches!(cmd, Command::Open { .. });
+        // Without a table the app is asked about the thing itself: quick,
+        // and it says what is so, not only that something changed.
+        let verify = self.opts.verify
+            && self.opts.table
+            && cmd.has_effect()
+            && !matches!(cmd, Command::Open { .. } | Command::Window { .. });
         let mut baseline = |s: &mut Session, field: Option<&Element>, expect: Expect| {
             if verify {
                 let fp = s.uia.fingerprint(s.target, field);
@@ -824,12 +899,12 @@ impl Session {
                     && !clip.contains(dest.0 as f64, dest.1 as f64)
                 {
                     return Err(Fail::Error(
-                        "đích kéo thả nằm ngoài vùng chuột bị giam (ClipCursor)".into(),
+                        "chỗ thả nằm ngoài vùng một app đang giam chuột; thoát chế độ đó của app hoặc thả trong cửa sổ của nó".into(),
                     ));
                 }
                 if focus::mouse_captured() {
                     return Err(Fail::Error(
-                        "một cửa sổ đang giữ chuột (mouse capture), không kéo thả".into(),
+                        "một cửa sổ đang giữ chuột nên chưa kéo; đợi nó nhả (đóng menu đang mở, hoặc press Esc) rồi kéo lại".into(),
                     ));
                 }
                 input::modifier_guard()?;
@@ -859,6 +934,9 @@ impl Session {
                     self.effect = true;
                     input::wheel_notch(*notches > 0)?;
                 }
+            }
+            Command::Fill { .. } => {
+                return Err(Fail::Error("fill chỉ có khi nói chuyện với Yui".into()));
             }
             Command::Type { target, text } => {
                 expect = Expect::ValueChange;
@@ -929,6 +1007,25 @@ impl Session {
                     None => note = Some(format!("{label}; chưa thấy cửa sổ mới")),
                 }
             }
+            Command::Window { name, to } => {
+                halt_check()?;
+                let w = match name {
+                    Some(n) => crate::place::find(n)?,
+                    None => self.target,
+                };
+                let at = match to {
+                    Place::At { x, y } => {
+                        let p = self.frame.to_physical(*x, *y)?;
+                        Some((p.0.round() as i32, p.1.round() as i32))
+                    }
+                    _ => None,
+                };
+                // Out of the way of the window being worked on.
+                let avoid =
+                    (w != self.target && focus::visible(self.target)).then(|| crate::place::seen_rect(self.target));
+                self.effect = true;
+                note = Some(crate::place::put(w, *to, avoid, at)?);
+            }
             Command::Say { text } => layer1::say(text),
             Command::Done { .. } => {}
             Command::Confirm { what } => {
@@ -981,7 +1078,7 @@ impl Session {
                     a.chars().skip(n.saturating_sub(text.chars().count() + 10)).collect()
                 };
                 return Err(Fail::Error(format!(
-                    "chữ gõ ra không khớp. Mong muốn \"{text}\", ô đang có \"...{tail}\"{}",
+                    "chữ gõ ra không khớp. Mong muốn \"{text}\", ô đang có \"...{tail}\"{}. Xem lại chữ trong ô, sửa phần sai rồi mới làm tiếp",
                     if self.ime {
                         " (bộ gõ tiếng Việt đang chạy, có thể nó đã sửa chữ)"
                     } else {
@@ -1045,7 +1142,6 @@ impl Session {
     /// Type one line of text at the caret (design 6.2).
     fn type_text(&mut self, text: &str) -> Result<String, Fail> {
         input::modifier_guard()?;
-        let window = focus::foreground();
         if typing::method(text, false, self.ime) == Method::Paste {
             halt_check()?;
             self.effect = true;
@@ -1059,11 +1155,19 @@ impl Session {
                 ));
             }
         }
+        let latency = self.type_keys(text)?;
+        Ok(format!("gõ từng ký tự, cửa sổ phản hồi {latency} ms"))
+    }
+
+    /// Key by key into whatever has the keyboard; the window's response time.
+    fn type_keys(&mut self, text: &str) -> Result<u64, Fail> {
+        input::modifier_guard()?;
+        let window = focus::foreground();
         let mut latency = focus::latency_ms(window);
         for step in typing::plan(text) {
             if step.check {
                 if focus::foreground() != window {
-                    return Err(Fail::Error("cửa sổ đích mất focus giữa lúc gõ, đã dừng".into()));
+                    return Err(Fail::Error("ô đang gõ mất focus giữa chừng nên Yui dừng; chữ có thể mới gõ được một phần. Nhìn lại trong ô có gì rồi gõ tiếp phần thiếu: type @\"ô ...\" \"...\"".into()));
                 }
                 input::modifier_guard()?;
                 latency = focus::latency_ms(window);
@@ -1072,7 +1176,7 @@ impl Session {
             self.effect = true;
             input::unicode(&step.units)?;
         }
-        Ok(format!("gõ từng ký tự, cửa sổ phản hồi {latency} ms"))
+        Ok(latency)
     }
 
     /// Look again on the schedule until changed and stable, or give up.

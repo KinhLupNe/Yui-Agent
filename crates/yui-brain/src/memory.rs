@@ -83,9 +83,18 @@ fn err(e: rusqlite::Error) -> String {
     format!("bộ nhớ: {e}")
 }
 
-/// `%LOCALAPPDATA%\Yui\memory.db`.
+/// Where Yui keeps its files: `%LOCALAPPDATA%\Yui`, or YUI_HOME (a test run
+/// must not write into the user's own memory).
+pub fn home() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("YUI_HOME").filter(|d| !d.is_empty()) {
+        return Some(d.into());
+    }
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui"))
+}
+
+/// `memory.db` in [`home`].
 pub fn default_path() -> Option<std::path::PathBuf> {
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Yui");
+    let dir = home()?;
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir.join("memory.db"))
 }
