@@ -390,30 +390,72 @@ fn fold(text: &str) -> String {
         .replace('ỷ', "y")
 }
 
-/// The user only says to stop ("dừng", "thôi", "dừng lại đi", "stop").
+fn stop_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| match w {
+            // "huỷ" and "hủy" are the same word.
+            "huỷ" => "hủy".to_string(),
+            w => w.to_string(),
+        })
+        .collect()
+}
+
+/// Where in the words an order to stop is, if there is one. "đừng dừng" is
+/// none, nor is a thing that is called so ("bấm nút Dừng", "gõ chữ thôi"),
+/// nor "thôi" at the end of a request ("một cái thôi").
+fn stop_at(w: &[String]) -> Option<usize> {
+    let is = |i: usize, any: &[&str]| w.get(i).is_some_and(|x| any.contains(&x.as_str()));
+    let named = |i: usize| {
+        const NAMES: [&str; 16] = [
+            "nút", "chữ", "từ", "ô", "tab", "mục", "menu", "phím", "icon", "dòng", "lệnh", "cụm", "tên", "link",
+            "biểu", "tượng",
+        ];
+        (1..=2).any(|k| i >= k && is(i - k, &NAMES))
+    };
+    let not = |i: usize| i > 0 && is(i - 1, &["đừng", "không", "ko", "chưa", "chớ", "don", "t"]);
+    (0..w.len()).find(|&i| {
+        if named(i) || not(i) {
+            return false;
+        }
+        if is(i, &["dừng", "ngừng", "stop", "hủy", "khoan"]) {
+            return true;
+        }
+        if is(i, &["thôi"]) {
+            // Said first, or next to another word of the kind.
+            return i == 0
+                || is(
+                    i + 1,
+                    &["dừng", "ngừng", "stop", "thôi", "đủ", "khoan", "không", "đừng"],
+                )
+                || is(i - 1, &["thôi", "yui", "ơi", "à", "ê"]);
+        }
+        // "đừng làm nữa", "không cần nữa", "đủ rồi".
+        let more = (i + 1..(i + 5).min(w.len())).any(|k| is(k, &["nữa"]));
+        is(i, &["đừng"]) && more
+            || is(i, &["không", "ko"]) && is(i + 1, &["cần", "làm"]) && more
+            || is(i, &["đủ"]) && is(i + 1, &["rồi"])
+    })
+}
+
+/// Somewhere in the words the user says to stop. While Yui works this ends
+/// the work at once, from the first word heard: a stop too many costs a
+/// sentence, one too few costs whatever Yui does next.
+pub fn wants_stop(text: &str) -> bool {
+    stop_at(&stop_words(text)).is_some()
+}
+
+/// The user says to stop and nothing else ("dừng", "thôi dừng dừng dừng",
+/// "đừng làm nữa"): nothing is done until they ask for something new.
 pub fn is_stop(text: &str) -> bool {
-    const WORDS: [&str; 18] = [
-        "dừng",
-        "dừng lại",
-        "dừng đi",
-        "dừng lại đi",
-        "thôi",
-        "thôi đi",
-        "thôi dừng lại",
-        "thôi dừng đi",
-        "ngừng",
-        "ngừng lại",
-        "huy",
-        "huy đi",
-        "huy bo",
-        "stop",
-        "yui dừng lại",
-        "yui dừng",
-        "yui thôi",
-        "dừng lại yui",
+    const REST: [&str; 48] = [
+        "dừng", "ngừng", "stop", "hủy", "khoan", "thôi", "đừng", "không", "ko", "cần", "đủ", "rồi", "nữa", "lại", "đi",
+        "ngay", "luôn", "hết", "bỏ", "yui", "ơi", "ê", "này", "nha", "nhé", "nào", "đã", "làm", "gõ", "bấm", "viết",
+        "vẽ", "điền", "mà", "tao", "tôi", "mình", "bảo", "cái", "coi", "xem", "ạ", "à", "a", "ừ", "ok", "it", "please",
     ];
-    let t = fold(text);
-    WORDS.iter().any(|w| fold(w) == t)
+    let w = stop_words(text);
+    stop_at(&w).is_some() && w.iter().all(|x| REST.contains(&x.as_str()))
 }
 
 /// The user changes what they asked for while Yui works ("không phải, dòng
@@ -629,6 +671,58 @@ mod tests {
         assert!(is_stop("Stop."));
         assert!(!is_stop("dừng nhạc trên YouTube"));
         assert!(!is_stop("mở Chrome"));
+    }
+
+    #[test]
+    fn a_stop_is_heard_however_it_is_said() {
+        for t in [
+            "Thôi dừng dừng dừng.",
+            "Thôi dừng dừng dừng dừng dừng.",
+            "dừng dừng",
+            "dừng lại ngay",
+            "Yui ơi dừng lại đi",
+            "thôi thôi thôi",
+            "thôi đủ rồi",
+            "đủ rồi",
+            "đừng làm nữa",
+            "đừng gõ nữa",
+            "không cần nữa",
+            "khoan đã",
+            "khoan khoan",
+            "stop stop",
+            "tôi bảo dừng mà",
+            "ngừng ngay",
+            "hủy bỏ hết đi",
+            "ê thôi",
+        ] {
+            assert!(is_stop(t), "{t}");
+            assert!(wants_stop(t), "{t}");
+        }
+        // A stop, and then something new to do.
+        for t in [
+            "dừng lại, mở Chrome cho tôi",
+            "thôi không cần nữa, tô vàng dòng này đi",
+            "khoan, bấm ô B3 cơ",
+            "dừng nhạc trên YouTube",
+        ] {
+            assert!(wants_stop(t) && !is_stop(t), "{t}");
+        }
+        for t in [
+            "đừng dừng",
+            "đừng dừng lại, làm tiếp đi",
+            "bấm nút Dừng",
+            "bấm vào nút dừng ghi âm",
+            "gõ chữ dừng lại",
+            "tô vàng một dòng thôi",
+            "điền ba ô thôi nhé",
+            "mở Excel",
+            "chọn ô B2",
+            "không phải, ô B3",
+            "",
+        ] {
+            assert!(!wants_stop(t), "{t}");
+            assert!(!is_stop(t), "{t}");
+        }
     }
 
     #[test]

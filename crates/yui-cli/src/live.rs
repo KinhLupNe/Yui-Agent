@@ -2875,7 +2875,9 @@ pub fn main(args: &Args) -> ExitCode {
                         stop_all(&barge, &task, &mut queue);
                     } else {
                         heard_stop = false;
-                        if busy.is_some() && voice::is_change(&t) {
+                        if busy.is_some() && voice::wants_stop(&t) {
+                            stop_all(&barge, &task, &mut queue);
+                        } else if busy.is_some() && voice::is_change(&t) {
                             barge.store(STOP, Ordering::SeqCst);
                             drop_queue(&mut queue, &mut late);
                         }
@@ -3616,18 +3618,23 @@ pub fn main(args: &Args) -> ExitCode {
                     let now = heard.text();
                     out.line('I', &now);
                     words_in = true;
-                    if busy.is_some() && !voice::is_stop(&now) && voice::is_change(&now) {
+                    if voice::is_stop(&now) || busy.is_some() && voice::wants_stop(&now) {
+                        // From the first word, here on the machine: no
+                        // waiting for the end of the sentence or the model.
+                        heard_stop = voice::is_stop(&now);
+                        if state::control() != Control::Stopped || !queue.is_empty() {
+                            trace::note(L::Core, L::Hands, "người dùng bảo dừng", &now);
+                            stop_all(&barge, &task, &mut queue);
+                            out.line('T', "■ Đã dừng theo lời bạn");
+                        }
+                    } else if busy.is_some() && voice::is_change(&now) {
                         // What is not done yet waits for the new words.
                         if barge.swap(STOP, Ordering::SeqCst) != STOP {
                             trace::note(L::Core, L::Hands, "người dùng sửa ý, dừng phần chưa làm", &now);
                         }
                         drop_queue(&mut queue, &mut late);
                     }
-                    if final_ && voice::is_stop(&now) {
-                        heard_stop = true;
-                        stop_all(&barge, &task, &mut queue);
-                        out.line('T', "■ Đã dừng theo lời bạn");
-                    } else if final_ {
+                    if final_ && !voice::is_stop(&now) {
                         heard_stop = false;
                     }
                 }
