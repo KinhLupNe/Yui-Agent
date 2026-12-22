@@ -150,10 +150,8 @@ fn start_task(text: &str, target: isize, lines: Sender<String>) -> Result<Task, 
     } else {
         cmd.arg("--delay").arg("0");
     }
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(d) => cmd
-            .arg("--log")
-            .arg(std::path::PathBuf::from(d).join("Yui").join("yui-log.jsonl")),
+    match memory::home() {
+        Some(d) => cmd.arg("--log").arg(d.join("yui-log.jsonl")),
         None => cmd.arg("--no-log"),
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -528,8 +526,8 @@ pub fn main(args: &Args) -> ExitCode {
         .ok();
 
     out.line('M', if turns { "live turns" } else { "live" });
-    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
-        let dir = std::path::PathBuf::from(d).join("Yui").join("logs");
+    if let Some(d) = memory::home() {
+        let dir = d.join("logs");
         match trace::start(&dir, "live", 30) {
             Ok(p) => out.line('N', &format!("nhật ký luồng: {}", p.display())),
             Err(e) => out.line('N', &format!("không ghi được nhật ký luồng: {e}")),

@@ -33,9 +33,7 @@ const DEFAULT_TURNS: usize = 8;
 const MAX_FAILED_TURNS: usize = 3;
 
 fn last_request_path() -> Option<std::path::PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|d| std::path::PathBuf::from(d).join("Yui").join("last_request.txt"))
+    Some(yui_brain::memory::home()?.join("last_request.txt"))
 }
 
 fn remember(req: &str) {
@@ -55,9 +53,7 @@ const GUIDE_WAIT_SECS: u64 = 90;
 const BUSY_SECS: u64 = 2 * 60;
 
 fn busy_path() -> Option<std::path::PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|d| std::path::PathBuf::from(d).join("Yui").join("busy_models.txt"))
+    Some(yui_brain::memory::home()?.join("busy_models.txt"))
 }
 
 fn now_secs() -> u64 {
