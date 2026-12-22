@@ -1,0 +1,50 @@
+// ngôi nhà gỗ ấm áp bên hồ nước ban chiều; ánh sáng từ góc trên trái (hoàng hôn); bảng màu: xanh ngọc thẫm, đất nướng ấm, vàng hổ phách, gạch xám, nâu gỗ, xanh rêu
+paper #F6EFE2
+path "nền/trời" "M 60 80 C 300 30 700 30 940 80 C 970 250 940 380 940 480 C 700 560 300 560 60 480 Z" wash #F4CB96 alpha 0.6 under "nhà/thân"
+path "nền/núi xa" "M 40 310 C 200 230 400 250 550 270 C 700 210 850 240 960 300 L 960 420 L 40 420 Z" fill #889D8E #617768 90 round soft 4 under "nhà/thân"
+path "nền/mặt hồ" "M 40 380 C 300 365 700 365 960 380 C 970 480 930 570 880 585 C 600 605 400 605 120 585 C 50 550 30 450 40 380 Z" fill #436360 #293E3C 90 round under "nhà/thân"
+path "nền/phản chiếu" "M 300 385 C 400 385 550 385 620 385 L 660 550 C 500 570 380 560 260 525 Z" fill #E39C52 #436360 90 alpha 0.45 soft 8 under "nhà/thân"
+path "nền/bờ đất" "M 80 415 C 300 375 680 375 920 405 C 930 435 840 455 740 445 C 500 425 280 445 80 415 Z" fill #5E7A40 #3E5429 90 round ink #1F2E14 3 under "nhà/thân"
+body "nhà/thân" "360,350,50 450,350,55 530,350,45" fill #BD663B #8E4323 0 round ink #29150B 4.5
+path "nhà/tường chính" "M 320 380 L 320 295 L 420 225 L 520 295 L 520 380 Z" fill #C97244 #9E512A 90 round ink #29150B 4
+path "nhà/tường phụ" "M 520 380 L 520 310 L 610 330 L 610 380 Z" fill #9E512A #7A3B1B 90 round ink #29150B 3.5
+path "nhà/mái chính" "M 295 302 L 420 210 L 545 302 L 525 312 L 420 228 L 315 312 Z" fill #354D4B #203332 90 round ink #142120 4
+path "nhà/mái phụ" "M 515 302 L 622 324 L 616 336 L 515 315 Z" fill #273A38 #182625 90 ink #142120 3
+many "nhà/ngói" "tile" along "M 312 296 L 412 220" count 8 size 22 18 turn 30 rows 4 gap 18 vary 0.2 fill #426361 #2B4341 0
+path "nhà/ống khói" "M 470 230 L 470 185 L 495 185 L 495 250 Z" fill #7A695D #52433B 0 round ink #29150B 3
+body "nhà/khói" "482,170,10 495,140,18 520,110,26 555,85,38" fill #EFE3D5 alpha 0.55 soft 8
+path "nhà/vầng sáng" "M 420 270 M 370 270 A 50 50 0 1 0 470 270 A 50 50 0 1 0 370 270 Z" fill #FDE076 alpha 0.35 soft 12
+path "nhà/cửa sổ tròn" "M 420 250 A 18 18 0 1 0 420 286 A 18 18 0 1 0 420 250 Z" fill #FDE076 #E59A30 90 ink #29150B 3
+path "nhà/cửa sổ vuông" "M 345 318 L 385 318 L 385 358 L 345 358 Z" fill #FDE076 #E59A30 90 ink #29150B 3
+path "nhà/cửa chính" "M 445 312 L 485 312 L 485 380 L 445 380 Z" fill #69351C #421F0F 90 ink #29150B 3.5
+path "nhà/cọc cầu" "M 360 380 L 360 445 M 410 380 L 410 460 M 460 380 L 460 450" ink #421F0F 7 brush marker edge #241007 2
+path "nhà/sàn cầu" "M 335 408 L 485 408 L 475 422 L 325 422 Z" fill #995530 #63331A 90 ink #241007 3
+body "cây/thân trái" "180,410,22 175,320,18 170,220,12" fill #4C3322 #301E13 0 round ink #1E120A 4 under "nhà/thân"
+body "cây/tán trái" "170,210,65 170,170,50 170,130,35" fill #324D34 #1E3020 90 round soft 2 under "nhà/thân"
+many "cây/lá trái" "leaf" along "M 120 250 C 170 190 170 130 170 100" count 12 size 45 25 turn -60 60 rows 2 gap 20 vary 0.4 fill #436345 #243B26 0
+body "cây/thân phải" "730,400,26 750,310,20 770,230,14" fill #4C3322 #301E13 0 round ink #1E120A 4
+body "cây/tán phải" "770,220,75 800,190,60 750,170,55" fill #D17F3B #A1531E 90 round soft 4
+many "cây/lá phải" "leaf" along "M 700 230 C 770 150 830 180 850 240" count 14 size 50 30 turn -80 80 rows 2 gap 22 vary 0.5 fill #DC9147 #B56024 0
+path "hồ/thuyền" "M 210 460 C 240 485 300 485 320 460 C 290 450 240 450 210 460 Z" fill #944F2D #613018 90 round ink #241007 3
+many "hồ/sậy trái" "blade" along "M 70 425 C 130 420 190 430 230 435" count 14 size 80 50 turn -100 -70 vary 0.6 fill #536E3B #334722 0
+many "hồ/sậy phải" "blade" along "M 770 425 C 830 430 890 425 930 430" count 12 size 75 45 turn -110 -80 vary 0.6 fill #435C2F #293B1C 0
+many "hồ/sen súng" "drop" along "M 440 480 C 540 510 640 490 740 520" count 8 size 25 35 turn 80 100 vary 0.5 fill #344D38 #213324 0 ink #142117 1.5
+many "hồ/gợn nước" "dot" along "M 310 460 C 440 480 540 470 640 500" count 16 size 12 6 turn 0 0 vary 0.7 fill #FDE076 alpha 0.8
+=== nhìn lại
+// 1. "nhà/thân" bị phồng khối tròn dưới chân tường trông giống bóng cao su bị chèn ép, làm hỏng phom kiến trúc gỗ.
+// 2. Mái ngói "nhà/ngói" rải lệch góc thành dải hẹp cứng đờ, chưa phủ đều lên mái chính.
+// 3. Bến gỗ và thuyền đứng lơ lửng, gợn nước chấm tròn bị đứt nét cứng chèn lên mặt hồ.
+
+body "nhà/thân" "360,345,35 450,345,40 530,345,30" blend 15 fill #BD663B #8E4323 0 round ink #29150B 3 brush ink
+path "nhà/tường chính" "M 320 380 L 320 295 L 420 225 L 520 295 L 520 380 Z" fill #C97244 #9E512A 90 round ink #29150B 4 brush ink
+many "nhà/ngói" "tile" along "M 312 296 L 416 220" count 9 size 28 22 turn 25 25 rows 6 gap 15 vary 0.15 fill #3F5E5C #243B39 0 in "nhà/mái chính"
+path "nhà/cọc cầu" "M 360 400 L 360 460 M 410 405 L 410 472 M 460 400 L 460 465" ink #3B1B0D 8 brush marker edge #1F0D05 2 under "nhà/sàn cầu"
+path "nhà/sàn cầu" "M 330 402 L 480 402 L 470 418 L 320 418 Z" fill #8C4D2B #5B2F17 90 ink #1F0D05 3 brush ink
+path "hồ/thuyền" "M 200 455 C 230 488 310 488 335 455 C 295 448 240 448 200 455 Z" fill #874626 #542A14 90 round ink #210E05 3 brush ink
+path "hồ/mái thuyền" "M 240 452 C 255 430 280 430 295 452 Z" fill #C77D43 #8F4C20 90 ink #210E05 2.5 brush ink on "hồ/thuyền"
+path "hồ/mái thuyền vầng sáng" "M 267.5 445 M 255 445 C 255 451.9 260.6 457.5 267.5 457.5 C 274.4 457.5 280 451.9 280 445 C 280 438.1 274.4 432.5 267.5 432.5 C 260.6 432.5 255 438.1 255 445 Z" fill #FDE076 alpha 0.45 soft 8 on "hồ/thuyền"
+path "hồ/mái thuyền đèn" "M 267.5 441 C 264.2 441 261.5 443.7 261.5 447 C 261.5 450.3 264.2 453 267.5 453 C 270.8 453 273.5 450.3 273.5 447 C 273.5 443.7 270.8 441 267.5 441 Z" fill #FDE076 #E59A30 90 ink #29150B 1.5 brush ink on "hồ/thuyền"
+path "hồ/chèo thuyền" "M 305 450 L 350 480" ink #613018 3.5 edge #210E05 1.5 on "hồ/thuyền"
+many "hồ/gợn nước" "drop" along "M 220 495 C 400 515 600 500 780 525" count 12 size 8 18 turn 90 90 rows 2 gap 14 vary 0.50 fill #FDE076 alpha 0.60 soft 2
+many "cây/lá trái" "leaf" along "M 130 220 C 170 160 170 120 170 90" count 16 size 48 30 turn -70 70 rows 3 gap 18 vary 0.45 fill #3B5A3D #213823 0
+many "cây/lá phải" "leaf" along "M 710 210 C 770 140 830 160 860 220" count 18 size 52 32 turn -85 85 rows 3 gap 18 vary 0.50 fill #D9853B #A85920 0

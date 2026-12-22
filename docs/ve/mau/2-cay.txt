@@ -1,0 +1,30 @@
+// cây cổ thụ mùa thu ấm áp, dáng xòe rộng, có xích đu gỗ; sáng từ trên trái; xanh rêu, vàng sồi, nâu dẻ, nền kem nắng
+paper #F8F3E6
+path "nền/nắng" "M 200 100 C 350 40 650 40 800 100 C 920 200 920 400 800 480 C 650 560 350 560 200 480 C 80 400 80 200 200 100 Z" wash #F4E2BD alpha 0.75 soft 20
+path "nền/đồi xa" "M 50 460 C 250 420 450 430 650 440 C 800 450 950 430 980 470 L 980 625 L 50 625 Z" wash #BCCB96 alpha 0.65 under "cây/thân"
+path "nền/đồi gần" "M 80 500 C 280 460 620 460 920 500 C 960 550 960 600 920 625 L 80 625 Z" fill #89A453 #688338 90 round ink #3A4E20 4
+path "cây/bóng" "M 260 515 C 380 495 620 495 740 518 C 660 540 340 540 260 515 Z" fill #3D4822 alpha 0.4 soft 10 under "cây/thân"
+
+body "cây/thân" "500,510,72 500,430,52 480,340,42 430,260,30 360,200,20 | 480,340,42 540,270,28 620,210,18" blend 35 fill #734629 #4A2B17 60 round ink #301A0D 5
+path "cây/vỏ thân" "M 480 500 C 470 420 450 360 420 290 M 510 490 C 505 410 500 350 525 280 M 535 485 C 525 430 540 370 580 260" ink #3B2111 3 soft 2 in "cây/thân"
+path "cây/hốc" "M 488 410 C 475 410 465 425 465 442 C 465 462 480 472 495 470 C 510 468 518 450 515 432 C 510 415 500 410 488 410 Z" fill #241208 ink #381E10 3 in "cây/thân"
+
+body "cây/tán sâu" "320,180,95 440,120,110 580,130,105 680,190,90" blend 40 fill #3F5927 #2D421B 90 round under "cây/thân"
+body "cây/tán trái" "300,210,100 240,270,85 360,290,75" blend 35 fill #5E7D33 #425B20 90 round ink #293B14 3.5
+body "cây/tán phải" "660,210,95 730,270,80 600,280,85" blend 35 fill #71933B #506C26 90 round ink #293B14 3.5
+body "cây/tán chính" "400,160,115 520,130,120 600,160,105 500,220,95" blend 40 fill #8BAF4B #668832 90 round ink #334B17 4
+body "cây/tán đỉnh" "440,110,85 520,90,80" blend 30 fill #A4C759 #7F9E3D 90 round ink #334B17 3
+
+many "cây/lá viền trái" "leaf" along "M 160 270 C 200 170 300 120 400 90" count 14 size 46 32 turn -70 -20 vary 0.5 fill #6B8B38 #4A6523 0 ink #2A3D14 1.5
+many "cây/lá viền phải" "leaf" along "M 620 90 C 740 130 800 200 810 300" count 14 size 46 30 turn 30 80 vary 0.5 fill #94B84D #6B8A31 0 ink #2A3D14 1.5
+many "cây/lá đỉnh" "leaf" along "M 380 95 C 480 60 560 65 640 100" count 12 size 50 36 turn -40 40 vary 0.6 fill #B1D463 #89AB3F 0 ink #364E17 1.5
+many "cây/lá điểm thu" "drop" along "M 220 240 C 350 180 650 180 760 250" count 16 size 28 18 turn -30 30 vary 0.8 fill #E69D37 #C77B21 0
+
+path "cây/dây xích trái" "M 320 225 L 310 375" ink #4A301A 3.5 edge #26160A 1.5 on "cây/thân"
+path "cây/dây xích phải" "M 360 215 L 350 372" ink #4A301A 3.5 edge #26160A 1.5 on "cây/thân"
+path "cây/ghế xích đu" "M 295 372 L 365 370 C 370 370 372 382 365 384 L 295 386 C 290 386 288 372 295 372 Z" fill #A0683B #6E4221 90 ink #301A0D 3
+
+many "nền/nấm" "drop" along "M 410 495 C 430 500 440 505 450 500" count 4 size 22 14 turn -90 -90 vary 0.3 fill #D94B36 #9E2B1B 0 ink #4A1008 2
+many "nền/cỏ gồ" "blade" along "M 150 505 C 350 475 650 475 850 510" count 22 size 55 35 turn -105 -75 vary 0.7 fill #7AA043 #537328 0 ink #2D4217 1.5
+many "nền/hoa dại" "dot" along "M 180 520 C 400 490 600 490 820 530" count 15 size 14 8 vary 0.5 fill #F2C94C #E0A926 0
+many "nền/lá rụng" "leaf" along "M 320 520 C 480 535 680 530 780 525" count 10 size 24 16 turn 60 120 vary 0.9 fill #D6852A #A85A14 0 ink #4A2406 1

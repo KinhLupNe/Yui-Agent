@@ -1,0 +1,26 @@
+// con vịt waddling, nhìn phải, thân thuyền dài, mỏ dẹp vàng cam; sáng từ trên trái; kem ấm, cam sáng, nền ao xanh rêu nhạt
+paper #F4F0E8
+path "nền/ao" "M 100 130 C 300 90 700 100 900 160 C 980 270 920 500 850 560 C 600 600 200 580 100 500 C 40 390 40 210 100 130 Z" wash #D6E3DD alpha 0.85
+path "vịt/bóng" "M 340 520 C 420 500 680 500 740 520 C 680 540 420 540 340 520 Z" fill #55665D alpha 0.25 soft 8 under "vịt/thân"
+body "vịt/thân" "680,430,46 580,420,70 470,390,76 380,330,52 350,250,38" blend 35 fill #FFFDF9 #EFE2CE 90 round ink #4A3A2C 4
+path "vịt/ngực" "M 380 320 C 420 340 460 380 450 440 C 410 460 370 410 360 350 Z" fill #FFFFFF alpha 0.7 soft 8 in "vịt/thân"
+body "vịt/cánh" "430,360,32 520,370,42 600,400,24" fill #EADCC4 #D4C0A2 50 round ink #4A3A2C 3
+many "vịt/lông cánh" "feather" along "M 450 370 L 600 410" count 5 size 64 42 turn 10 -5 vary 0.2 fill #D4C0A2 #BFA887 0 ink #4A3A2C 2 in "vịt/cánh"
+path "vịt/đuôi" "M 670 420 C 700 410 720 380 710 350 C 690 390 680 410 670 420 Z" fill #FFFDF9 #E5D5BC 90 ink #4A3A2C 3 on "vịt/thân"
+path "vịt/mỏ" "M 350 240 C 310 236 270 242 246 250 C 270 262 310 264 350 254 Z" fill #E88B35 #C4671A 90 ink #4A3A2C 3.5 on "vịt/thân"
+path "vịt/đường mỏ" "M 252 250 C 280 252 320 252 350 247" ink #4A3A2C 2 on "vịt/mỏ"
+eye "vịt/mắt" 336,236 10 look 1,-1
+path "vịt/chân" "M 440 460 L 436 520 M 436 520 L 400 532 M 436 520 L 430 540 M 436 520 L 466 532" ink #E88B35 8 brush marker edge #4A3A2C 2.5 on "vịt/thân" under "vịt/thân"
+path "vịt/chân xa" "M 520 450 L 524 510 M 524 510 L 490 522 M 524 510 L 548 522" ink #C4671A 7 brush marker edge #4A3A2C 2 on "vịt/thân" under "vịt/thân"
+many "nền/cỏ nước" "blade" along "M 120 480 C 150 420 200 450 230 480" count 6 size 70 45 turn -80 -60 vary 0.5 fill #78997D #527357 0 under "vịt/thân"
+many "nền/hoa súng" "petal" along "M 720 480 C 780 470 840 480 880 500" count 5 size 40 25 turn 20 40 rows 2 gap 15 vary 0.4 fill #F4D6D6 #E0AAAA 0 wash #D48888 alpha 0.6 under "vịt/thân"
+=== nhìn lại
+// 1. Mỏ quá dài và nhọn, giống chim lội hơn vịt. 2. Cổ cao thẳng, thiếu dáng cổ ngắn tròn đặc trưng của vịt. 3. Đuôi nhọn thẳng thay vì vểnh cong lên.
+body "vịt/thân" "762.7,420,65 620,410,95 470,380,100 350,320,70 310,230,48" blend 45 fill #FFFDF9 #EFE2CE 90 round ink #4A3A2C 5.5 brush ink
+path "vịt/mỏ" "M 310 215 C 270 210 220 220 190 230 C 220 245 270 250 310 235 Z" fill #E88B35 #C4671A 90 ink #4A3A2C 4.8 brush ink on "vịt/thân"
+path "vịt/đường mỏ" "M 200 230 C 230 233 270 233 310 225" ink #4A3A2C 2.7 brush ink on "vịt/mỏ"
+path "vịt/đuôi" "M 740 400 C 780 370 820 330 810 290 C 790 340 760 380 740 400 Z" fill #FFFDF9 #E5D5BC 90 ink #4A3A2C 4.1 brush ink on "vịt/thân"
+path "vịt/mắt/tròng" "M 280 210 C 280 202 286 195 293 195 C 300 195 306 202 306 210 C 306 218 300 225 293 225 C 286 225 280 218 280 210 Z" fill #2A1A1C #120A0C 90 ink #2B1A14 1.6 brush ink on "vịt/thân"
+path "vịt/mắt/mống sáng" "M 287 215 C 287 213 290 211 294 211 C 298 211 301 213 301 215 C 301 218 298 220 294 220 C 290 220 287 218 287 215 Z" fill #B98A6A alpha 0.45 soft 2.5 in "vịt/mắt/tròng"
+path "vịt/mắt/đốm sáng" "M 286 205 C 286 203 288 201 290 201 C 292 201 293 203 293 205 C 293 207 292 209 290 209 C 288 209 286 207 286 205 Z" fill #FFFFFF
+path "vịt/mắt/đốm nhỏ" "M 296 214 C 296 213 296 213 297 213 C 298 213 299 213 299 214 C 299 215 298 216 297 216 C 296 216 296 215 296 214 Z" fill #FFFFFF alpha 0.85
