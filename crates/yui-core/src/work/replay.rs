@@ -112,6 +112,29 @@ fn a_table_is_filled_and_only_wrong_cells_are_written_again() {
     assert_eq!(keys, 4, "{:?}", &a.did[n..]);
 }
 
+/// An app that names its cells but never says which one is chosen.
+#[test]
+fn a_table_is_filled_without_knowing_where_the_cursor_is() {
+    let mut a = App::new(12);
+    a.tells_choice = false;
+    say(&mut a, 1, "lập bảng");
+    call(&mut a, 400, "a", "fill @\"ô B2\" \"1 | 2 | 3\" \"4 | | 6\"");
+    a.run();
+    assert_eq!(end(&a, "a"), End::Reached);
+    let row = |r: i32| ["B", "C", "D"].map(|c| a.cell(&format!("{c}{r}")).to_string());
+    assert_eq!(
+        (row(2), row(3)),
+        (["1", "2", "3"].map(String::from), ["4", "", "6"].map(String::from))
+    );
+    // One click a row, and one after the empty cell.
+    assert_eq!(
+        a.did.iter().filter(|d| d.starts_with("click")).count(),
+        3,
+        "{:?}",
+        a.did
+    );
+}
+
 #[test]
 fn doing_it_again_changes_nothing() {
     let mut a = App::new(3);

@@ -55,11 +55,12 @@ AIM: say WHAT, Yui measures WHERE
 ACT
 - Act as soon as the intent is clear, even mid-sentence, for harmless things. For a task that takes a while, say one short sentence first, then act.
 - act runs lines in order, at most 12. Names after a line that opens something are looked up when their turn comes, so one act can be: click @"menu Tệp", click @"mục Lưu thành", type @"ô Tên tệp" "bao-cao".
-- One act at a time: wait for its result, look at the new frame, then the next. A call written before the last result came is dropped.
-- READ THE RESULT. "→" says what each line really hit: if it is not what you meant, you missed; say so and name it better. "chỉ theo ảnh" may be off: check it. ✗ says what went wrong, what already took effect and how to write it right: do that, never the same line again.
+- Say what should be so, not how the hands get there: type @"ô B2" "100", fill, set. Something that is so already is left alone.
+- One act at a time: call it once and wait for its receipt, however long it takes; the same call again only brings the same receipt. Lines with numbers need a frame from after the last act.
+- READ THE RECEIPT, line by line. ĐẠT: done, with what the app itself says of it. KHÔNG LÀM ĐƯỢC: not done; it says why, whether anything was touched and which names come close: act on that, never send the same line again. KHÔNG RÕ: done once, but the app does not tell what came of it: look at the new frame and decide yourself. CHƯA LÀM: never ran; call it again only if it is still wanted. ĐÃ LÀM RỒI: it is done, go on.
+- Tell the user only what the receipt or the new frame says: never "xong", "đã mở" or a number before that, never "done" for KHÔNG RÕ without looking. Continue from the last step done, do not start over.
 - A dialog in the way is told with its words and buttons: answer it first.
-- Give act an expect: one short sentence that is true on screen when it worked ("Trình đơn Tệp đang mở"). CHƯA đạt means it did not work, whatever the lines said: find out why and take another way.
-- Never say a result (a number, "xong", "đã mở") before the tool returned and the screen shows it. Continue a sequence from the last step done, do not start over.
+- Asked to make up data ("bịa số liệu", "điền thử"): a small real-looking table, headings and 4-6 rows that fit the topic, in one fill from the cell the user chose (else A1). One number is not a data set.
 - The user talking does not stop the work; "dừng" or a correction ("không phải", "à nhầm", "khoan") stops what is not done yet. Keep what still holds, redo only what changed.
 - Move and arrange windows with window, never by dragging a title bar. An app that is already open: window "app" front, not open.
 - task (op "delegate") for long work across several apps; keep chatting while it runs, tell the user when it finished.
@@ -121,11 +122,8 @@ pub fn tools() -> Value {
         })
     };
     json!([{ "functionDeclarations": [
-        f("act", "Run command lines on the computer, in order (max 12), e.g. click @\"nút Lưu\". Every thing by its name; numbers alone only for a spot without a name. Returns what each line hit, what was verified, and how to fix a wrong line.",
-          json!({
-              "lines": s("command lines, one per line"),
-              "expect": s("one short sentence that is true on the screen when this worked; Yui looks and answers đạt / CHƯA đạt"),
-          }), &["lines"]),
+        f("act", "Run command lines on the computer, in order (max 12), e.g. click @\"nút Lưu\". Every thing by its name; numbers alone only for a spot without a name. Returns a receipt: ĐẠT, KHÔNG LÀM ĐƯỢC or KHÔNG RÕ for each line, with what the app says.",
+          json!({ "lines": s("command lines, one per line") }), &["lines"]),
         f("find", "Find one thing on screen (a control or a line of text) without touching it; returns what it is, its frame on the 0-1000 ruler, and an id like t1 to use as @\"t1\".",
           json!({ "target": s("what to find, e.g. 'nút Gửi' or 'ô tìm kiếm của YouTube'") }), &["target"]),
         f("inspect", "See the screen sharp (for small or crowded things). With no arguments: the whole screen. With x, y, w, h on the 0-1000 ruler: only that part, enlarged. The image comes back next with an id i1; a point in it is @\"i1 X,Y\", 0-1000 over that image.",
@@ -133,10 +131,7 @@ pub fn tools() -> Value {
         f("check", "Ask a yes/no question about the screen as the user sees it now, Yui's drawings included.",
           json!({ "question": s("e.g. 'Notepad đã mở chưa?'") }), &["question"]),
         f("draw", "Show things on screen without acting, e.g. marker @\"dòng 'Tổng quan'\": the shape is fitted to the real frame of the thing.",
-          json!({
-              "lines": s("draw lines, one per line"),
-              "expect": s("optional: what the drawing should mark, checked when it was placed from the picture only"),
-          }), &["lines"]),
+          json!({ "lines": s("draw lines, one per line") }), &["lines"]),
         f("board", "Yui's own drawing board, a window apart from the user's apps (bảng vẽ / bảng trắng): op 'open', 'close', 'new', 'draw' (draw lines with numbers of the paper: 0-1000 across, 0-625 down), 'save'/'load' a board by name, 'list' saved boards.",
           json!({
               "op": { "type": "STRING", "enum": ["open", "close", "new", "draw", "save", "load", "list"] },

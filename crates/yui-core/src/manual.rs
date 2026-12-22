@@ -20,7 +20,7 @@ const fn e(verb: &'static str, form: &'static str, does: &'static str, example: 
 }
 
 /// Lines for `act`.
-pub const ACT: [Entry; 12] = [
+pub const ACT: [Entry; 14] = [
     e(
         "click",
         "click T [right|middle] [double]",
@@ -29,9 +29,21 @@ pub const ACT: [Entry; 12] = [
     ),
     e(
         "type",
-        "type [T] \"text\"",
-        "with T: click that field first; one line of text, Enter is its own press",
+        "type [T] [add] \"text\"",
+        "one line of text. In a field or a cell it takes the place of what is there, and a cell is committed: no click before it, no Enter after it. In a page it goes in at the caret. add: behind what is there. Enter in a chat or a search is its own press",
         "type @\"ô tìm kiếm\" \"mèo con\"",
+    ),
+    e(
+        "fill",
+        "fill @\"ô FIRST\" \"a | b\" \"c | d\"",
+        "a table from that cell on: one text per row, | between cells; read back cell by cell",
+        "fill @\"ô A1\" \"Tên | Giá\" \"Bút | 5000\"",
+    ),
+    e(
+        "set",
+        "set T on|off",
+        "a switch or a check box: touched only when it is not so yet",
+        "set @\"ô chọn In đậm\" on",
     ),
     e("press", "press KEYS", "keys go to the window in front", "press Ctrl+S"),
     e(
@@ -223,6 +235,7 @@ mod tests {
     use crate::command::parse_line;
     use crate::coords::Rect;
     use crate::ruler::Ruler;
+    use crate::work::deed;
     use crate::{anchor, refs, tidy};
 
     /// Every example the model reads must be a line Yui takes, names in it
@@ -250,19 +263,21 @@ mod tests {
         for (c, draw) in ACT.iter().map(|c| (c, false)).chain(DRAW.iter().map(|c| (c, true))) {
             let l = tidy::tidy(c.example).unwrap();
             assert_eq!(l, c.example, "an example is already tidy");
+            assert!(right_way(c.example, draw).contains(c.form));
+            if !draw {
+                deed::parse(&l).unwrap_or_else(|e| panic!("{l}: {e}"));
+                continue;
+            }
             let rs = refs::refs(&l);
             let spots: Vec<_> = (0..rs.len() as i32).map(|i| spot.shifted(i * 600, 0)).collect();
             let out = if rs.is_empty() {
                 vec![r.line(&l, draw).unwrap()]
-            } else if draw {
-                anchor::expand(&l, &rs, &spots, (1920, 1080)).unwrap()
             } else {
-                anchor::expand_act(&l, &rs, &spots)
+                anchor::expand(&l, &rs, &spots, (1920, 1080)).unwrap()
             };
             for o in out {
                 parse_line(&o).unwrap_or_else(|e| panic!("{l} -> {o}: {e}"));
             }
-            assert!(right_way(c.example, draw).contains(c.form));
         }
         assert!(right_way("circle 1 2", false).contains("draw"));
         assert!(wrong_tool("circle @\"x\"", false).is_some_and(|t| t.contains("draw")));

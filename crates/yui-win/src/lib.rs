@@ -38,4 +38,6 @@ pub mod signal;
 #[cfg(windows)]
 pub mod state;
 #[cfg(windows)]
+pub mod touch;
+#[cfg(windows)]
 pub mod uia;

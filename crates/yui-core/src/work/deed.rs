@@ -7,6 +7,7 @@ use super::ledger::{Call, End, May, Ms, Scope, Tried};
 use super::{Aim, Front, Sent, Thing, Touch, World};
 use crate::aim;
 use crate::command::{Button, Command, Target, parse_line};
+use crate::table::role;
 use crate::{gate, manual, refs, tidy, typing};
 
 /// How long an app gets to show what was done to it.
@@ -189,6 +190,25 @@ pub fn key(lines: &str) -> String {
         .lines()
         .filter_map(|l| {
             let l = tidy::tidy(l).unwrap_or_else(|_| l.trim().to_string());
+            // One space between words, whatever is in quotes as it is.
+            let l: String = l
+                .split('"')
+                .enumerate()
+                .map(|(i, p)| {
+                    if i % 2 == 1 {
+                        return p.to_string();
+                    }
+                    let edge = |b: bool| if b && !p.trim().is_empty() { " " } else { "" };
+                    let words = p.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if words.is_empty() && !p.is_empty() {
+                        return " ".into();
+                    }
+                    format!("{}{words}{}", edge(p.starts_with(' ')), edge(p.ends_with(' ')))
+                })
+                .collect::<Vec<_>>()
+                .join("\"")
+                .trim()
+                .to_string();
             (!l.is_empty()).then_some(l)
         })
         .collect::<Vec<_>>()
@@ -295,8 +315,13 @@ impl<W: World> Doer<'_, W> {
     /// One touch, through the gate; what it left open is told by its end.
     fn touch(&mut self, t: Touch) -> Result<(), Out> {
         self.go(t.scope())?;
-        let sent = self.w.touch(t);
-        self.sent(sent)
+        let text = matches!(t, Touch::Text { .. });
+        match self.w.touch(t) {
+            // An IME takes keys and sends its own: what is in the app then,
+            // read back, says more than what Windows passed on.
+            Sent::Unknown if text => self.sent(Sent::Yes),
+            sent => self.sent(sent),
+        }
     }
 
     fn sent(&mut self, sent: Sent) -> Result<(), Out> {
@@ -376,7 +401,7 @@ impl<W: World> Doer<'_, W> {
     /// The thing right before it is touched: where it is now. Gone: looked
     /// for once more, never guessed.
     fn fresh(&mut self, what: &Aim, t: &Thing) -> Result<Thing, Out> {
-        if let Some(now) = self.w.read(t) {
+        if let Some(now) = self.w.read(t).filter(|now| now.name == t.name) {
             return Ok(now);
         }
         match self.w.find(what) {
@@ -394,9 +419,13 @@ impl<W: World> Doer<'_, W> {
             }
             now = self.click(what, now, Button::Left, false)?;
             let mut last = None;
-            for ms in SHOW {
+            for (i, ms) in SHOW.into_iter().enumerate() {
                 self.w.rest(ms);
                 last = self.w.read(&now).and_then(|t| t.chosen);
+                // An app that has said nothing by now will not.
+                if last.is_none() && i >= 2 {
+                    break;
+                }
                 if last == Some(true) {
                     return Ok(format!(
                         "app báo {} đang được chọn{}",
@@ -461,6 +490,9 @@ impl<W: World> Doer<'_, W> {
             }
             match self.w.read(&now) {
                 None => return Ok(format!("{} không còn ở đó nữa", call_it(&now))),
+                Some(t) if t.name != now.name => {
+                    return Ok(format!("chỗ của {} giờ là {}", call_it(&now), call_it(&t)));
+                }
                 Some(t) if (t.on, t.open, t.chosen, &t.value) != (now.on, now.open, now.chosen, &now.value) => {
                     return Ok(format!("{} đã đổi{}", call_it(&t), state(&t)));
                 }
@@ -771,16 +803,18 @@ impl<W: World> Doer<'_, W> {
             self.settle(t, w.1)?;
         }
         let mut skipped = false;
-        for (t, (name, text, last)) in cells.iter().zip(&want) {
+        // Where Tab went from the cell before, unless the app says other.
+        let mut next: Option<&str> = None;
+        for (at, (t, (name, text, last))) in cells.iter().zip(&want).enumerate() {
             let now = self.fresh(&as_aim(name), t)?;
             before.push(now.value.clone());
             if now.value.as_deref().is_some_and(|v| v.trim() == text.trim()) {
                 skipped = true;
+                next = None;
                 continue;
             }
-            if now.chosen != Some(true)
-                && let Err(e @ Out::Failed(_)) = self.choose(&as_aim(name), &now)
-            {
+            let there = now.chosen == Some(true) || now.chosen.is_none() && next == Some(name.as_str());
+            if !there && let Err(e @ Out::Failed(_)) = self.choose(&as_aim(name), &now) {
                 return Err(e);
             }
             self.touch(Touch::Text {
@@ -792,6 +826,11 @@ impl<W: World> Doer<'_, W> {
                 chord: if *last { "Enter" } else { "Tab" },
                 into: Some(&now),
             })?;
+            // The cell to the right, when that is the next one asked for.
+            next = want
+                .get(at + 1)
+                .filter(|w| !last && aim::address(&w.0) == aim::address(name).map(|(c, r)| (c + 1, r)))
+                .map(|w| w.0.as_str());
             self.w.rest(20);
         }
         if skipped {
@@ -845,7 +884,10 @@ impl<W: World> Doer<'_, W> {
                 let t = self.find(what)?;
                 self.permit(Some(&t), "click")?;
                 let plain = *button == Button::Left && !double;
-                if plain && (t.cell || t.chosen.is_some()) {
+                // A file in a list is chosen by the same press that opens it:
+                // only what is nothing but a choice counts as one.
+                let choice = t.cell || t.chosen.is_some() && matches!(t.role, role::TAB_ITEM | role::RADIO_BUTTON);
+                if plain && choice {
                     if t.chosen == Some(true) {
                         self.sure()?;
                     }
@@ -1033,5 +1075,82 @@ pub fn run<W: World>(w: &mut W, lines: &str, resume: Option<Tried>, unsure: Opti
         text: out.join("\n"),
         touched,
         tried,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_read_as_what_it_is_for() {
+        let name = |n: &str, near| Aim::Name { name: n.into(), near };
+        let click = |what, button, double| Deed::Click { what, button, double };
+        for (line, deed) in [
+            (
+                "click @\"nút Mở\" 820,300 right",
+                click(name("nút Mở", Some((820, 300))), Button::Right, false),
+            ),
+            (
+                "double click @\"tệp a\"",
+                click(name("tệp a", None), Button::Left, true),
+            ),
+            ("click 41.6,300", click(Aim::At { x: 42, y: 300 }, Button::Left, false)),
+            (
+                "set @\"ô chọn In đậm\" off",
+                Deed::Set {
+                    what: name("ô chọn In đậm", None),
+                    on: false,
+                },
+            ),
+            (
+                "type @\"ô B2\" \"1,5\"",
+                Deed::Write {
+                    what: name("ô B2", None),
+                    text: "1,5".into(),
+                    add: false,
+                },
+            ),
+            (
+                "type @\"Trang\" add \"x\"",
+                Deed::Write {
+                    what: name("Trang", None),
+                    text: "x".into(),
+                    add: true,
+                },
+            ),
+            ("press Ctrl + S", Deed::Keys("Ctrl+S".into())),
+            (
+                "scroll @\"danh sách\" -3",
+                Deed::Scroll {
+                    what: Some(name("danh sách", None)),
+                    notches: -3,
+                },
+            ),
+            (
+                "drag @\"a\" 5,6",
+                Deed::Drag {
+                    from: name("a", None),
+                    to: Aim::At { x: 5, y: 6 },
+                },
+            ),
+            ("move +3,-2", Deed::Other("move +3,-2".into())),
+            ("window \"Excel\" left", Deed::Other("window \"Excel\" left".into())),
+        ] {
+            assert_eq!(parse(line), Ok(deed), "{line}");
+        }
+        for line in ["circle @\"a\"", "set @\"a\" maybe", "click #3", "nhảy"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_a_repeated_call_means() {
+        let c = |l: &str| call("1", l, 0);
+        assert!(c("click @\"nút Tiếp\"").repeats && !c("click @\"nút Gửi\"").repeats);
+        assert!(c("click @\"ô B2\"").safe && !c("click @\"ô B2\"").repeats);
+        assert!(!c("type \"a\"").safe && c("type \"a\"").leans);
+        assert!(c("click 5,6").blind && !c("click @\"a\" 5,6").blind);
+        assert_eq!(c("click  @\"a\" ").key, c("- click @\"a\"").key);
     }
 }

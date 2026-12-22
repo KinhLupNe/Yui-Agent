@@ -180,6 +180,11 @@ impl Ledger {
         self.locked
     }
 
+    /// What runs now has to end: the hands are stopped at once.
+    pub fn cut(&self) -> bool {
+        self.cut.is_some() && self.running().is_some()
+    }
+
     pub fn request(&self) -> (u64, u32) {
         (self.request, self.edition)
     }

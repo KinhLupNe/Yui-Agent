@@ -236,15 +236,15 @@ mod bench {
         // As the hands read a line, names taken as found.
         let good = |l: &str, draw: bool| -> Result<(), String> {
             let l = tidy::tidy(l)?;
-            let (l, _) = if draw { (l, None) } else { refs::hint(&l) };
+            if !draw {
+                return yui_core::work::deed::parse(&l).map(|_| ());
+            }
             let rs = refs::refs(&l);
             let spots: Vec<_> = (0..rs.len() as i32).map(spot).collect();
             let out = if rs.is_empty() {
-                vec![r.line(&l, draw)?]
-            } else if draw {
-                anchor::expand(&l, &rs, &spots, (1920, 1080))?
+                vec![r.line(&l, true)?]
             } else {
-                anchor::expand_act(&l, &rs, &spots)
+                anchor::expand(&l, &rs, &spots, (1920, 1080))?
             };
             out.iter().try_for_each(|o| parse_line(o).map(|_| ()))
         };

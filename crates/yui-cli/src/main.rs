@@ -13,9 +13,13 @@ use std::process::ExitCode;
 #[cfg(windows)]
 mod ask;
 #[cfg(windows)]
+mod hands;
+#[cfg(windows)]
 mod listen;
 #[cfg(windows)]
 mod live;
+#[cfg(windows)]
+mod world;
 
 const HELP: &str = "\
 yui: tay, não và mắt của Yui (giai đoạn 3)
@@ -180,7 +184,7 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         "live" => live::main(&args),
         #[cfg(windows)]
-        "hands" => live::hands_once(&args),
+        "hands" => hands::hands_once(&args),
         #[cfg(not(windows))]
         "listen" | "live" => platform::main(&args),
         "run" | "do" | "table" | "pos" | "ask" | "shot" => platform::main(&args),

@@ -8,7 +8,7 @@
 use crate::aim::{self, Kind, Node};
 use crate::coords::Rect;
 use crate::draw::{Anchor, Shape};
-use crate::refs::{self, Ref};
+use crate::refs::Ref;
 
 /// How a thing was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,26 +237,6 @@ pub fn expand(line: &str, rs: &[Ref], spots: &[Spot], size: (i32, i32)) -> Resul
     }
 }
 
-/// The same for a line that acts: the pointer goes to the middle.
-/// `type @"ô tìm kiếm" "chữ"` becomes a click in the field, then typing.
-pub fn expand_act(line: &str, rs: &[Ref], spots: &[Spot]) -> Vec<String> {
-    let verb = line.split_whitespace().next().unwrap_or("").to_lowercase();
-    let at = |s: &Spot| {
-        let (x, y) = s.center();
-        refs::point_for(&verb, x.max(0) as u32, y.max(0) as u32)
-    };
-    if matches!(verb.as_str(), "type" | "fill")
-        && let (Some(r), Some(s)) = (rs.first(), spots.first())
-    {
-        let (x, y) = s.center();
-        return vec![
-            format!("click {},{}", x.max(0), y.max(0)),
-            format!("{verb} {}", line[r.end..].trim()),
-        ];
-    }
-    vec![refs::substitute(line, rs, &spots.iter().map(at).collect::<Vec<_>>())]
-}
-
 /// A line with names, its loose numbers turned from the model's picture
 /// pixels into image pixels by `f`. `act`: a line that acts (`click X,Y`,
 /// `scroll @"x" -3` keeps its -3); else a draw line, whose numbers all come
@@ -410,6 +390,7 @@ pub fn settle(shape: &Shape, nodes: &[Node], lines: &[Rect]) -> Option<(Vec<Shap
 mod tests {
     use super::*;
     use crate::command::parse_line;
+    use crate::refs;
 
     fn spot(x: i32, y: i32, w: i32, h: i32) -> Spot {
         Spot {
@@ -510,20 +491,6 @@ mod tests {
         assert!(expand(l, &refs::refs(l), &[spot(1, 1, 9, 9)], SIZE).is_err());
         let l = "step @\"x\"";
         assert!(expand(l, &refs::refs(l), &[spot(1, 1, 9, 9)], SIZE).is_err());
-    }
-
-    #[test]
-    fn typing_into_a_named_field_clicks_it_first() {
-        let l = "type @\"ô tìm kiếm\" \"mèo con\"";
-        assert_eq!(
-            expand_act(l, &refs::refs(l), &[spot(100, 50, 200, 30)]),
-            ["click 200,65", "type \"mèo con\""]
-        );
-        let l = "click @\"nút Lưu\" double";
-        assert_eq!(
-            expand_act(l, &refs::refs(l), &[spot(100, 50, 40, 20)]),
-            ["click 120,60 double"]
-        );
     }
 
     #[test]

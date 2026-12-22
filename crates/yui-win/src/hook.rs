@@ -79,7 +79,8 @@ pub fn ms_since(what: Using) -> u64 {
     match what {
         Using::Mouse => since(&LAST_MOUSE_MS),
         Using::Keys => since(&LAST_KEY_MS),
-        _ => since(&LAST_MOUSE_MS).min(since(&LAST_KEY_MS)),
+        Using::Nothing => u64::MAX,
+        Using::Both => since(&LAST_MOUSE_MS).min(since(&LAST_KEY_MS)),
     }
 }
 

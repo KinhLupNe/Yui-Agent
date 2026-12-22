@@ -60,6 +60,12 @@ Mỗi thao tác ghi hai số: từ lúc chụp hình tới lúc bấm, và từ 
 - Diễn lại chuỗi lỗi đã gặp (lệnh lặp trong hàng, bấm lại khi chưa chốt, thứ cần bấm đã mất, dừng).
 - Hàng nghìn chuỗi ngẫu nhiên: lặp, trễ, đổi ý, dừng, nút biến mất, người dùng chạm chuột. Luật luôn đúng: không gõ hai lần; không bấm thứ không được yêu cầu; không lệnh nào chạm máy sau khi dừng; mỗi lời gọi đúng một biên nhận; không báo ĐẠT khi app nói khác.
 
+## Nằm ở đâu
+- `yui-core/src/work/`: `ledger.rs` (sổ việc), `deed.rs` (hành động và đích), `mod.rs` (Cảnh và `World`), `fake.rs` và `replay.rs` (app giả, bài thử).
+- `yui-win/src/touch.rs`: từng cú bấm, phím, đoạn chữ; nhìn lại ngay trước khi chạm và chờ hook xác nhận.
+- `yui-cli/src/world.rs`: Windows đóng vai `World`. `hands.rs`: tìm chỗ theo tên, vẽ, soi. `live.rs`: chỉ nói chuyện, không giữ trạng thái việc.
+- Chạy lâu: `YUI_TALKS=100000 cargo test --release -p yui-core --lib thousands`. Xem một chuỗi: `YUI_SEED=101 cargo test -p yui-core --lib thousands`.
+
 ## Nguồn ý tưởng, nói cho đúng
 Lấy từ tài liệu về Skydive: lệnh gắn với việc và khung hình, một nơi giữ quyền điều khiển, biên nhận kèm hình mới cho chính model đang lái, hỏng thì dừng, không lặp mù. Tài liệu **không** chứng minh Skydive đọc kết quả từ app hay có bộ hậu kiểm chung. Phần "đích đọc từ app" là thiết kế riêng của Yui, vì model nhìn của Yui yếu hơn.
 

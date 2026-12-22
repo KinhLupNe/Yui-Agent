@@ -137,19 +137,6 @@ pub fn tidy(line: &str) -> Result<String, String> {
     Ok(out.trim().to_string())
 }
 
-/// Whether some line of an act points or types without saying at what: with
-/// bare numbers, or into whatever has the focus. Such a line is only good
-/// for the picture it was written from.
-pub fn blind(lines: &str) -> bool {
-    lines.lines().any(|l| {
-        let verb = l.split_whitespace().next().unwrap_or("").to_lowercase();
-        matches!(
-            verb.as_str(),
-            "click" | "double" | "right" | "move" | "drag" | "scroll" | "press" | "type" | "fill" | "down" | "up"
-        ) && !l.contains("@\"")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,14 +169,5 @@ mod tests {
             assert_eq!(tidy(said).unwrap(), meant.trim(), "{said}");
         }
         assert!(tidy("window \"Book<ctrl94>thought").is_err());
-    }
-
-    #[test]
-    fn lines_that_point_at_nothing_named_are_blind() {
-        assert!(blind("click 58,260"));
-        assert!(blind("open \"Excel\"\npress Enter"));
-        assert!(blind("type \"abc\""));
-        assert!(!blind("click @\"nút Lưu\"\ntype @\"ô Tên\" \"abc\""));
-        assert!(!blind("open \"Excel\"\nwindow \"Excel\" left"));
     }
 }

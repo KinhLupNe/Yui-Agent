@@ -703,7 +703,8 @@ impl World for App {
         if let Err(w) = self.gate(self.using) {
             return Sent::No(format!("dừng vì {w}"));
         }
-        let lost = !matches!(t, Touch::Text { .. }) && self.loses > 0 && self.rng.chance(self.loses);
+        let lost = self.loses > 0 && self.rng.chance(self.loses);
+        // Letters an IME took and sent again itself do arrive.
         let works = !lost || self.rng.chance(50);
         match t {
             Touch::Click { on, button, .. } => {
