@@ -201,7 +201,7 @@ pub fn onto(f: &Rgb) -> Option<Rgb> {
     let at = now_ms() + 1000.0;
     with(|l| draw::render_part(&mut c, &mut t, &l.scene, at, Some(false)));
     let mut out = f.clone();
-    for (p, d) in c.px.iter().zip(out.data.chunks_exact_mut(3)) {
+    for (p, d) in c.px.iter().zip(out.data.as_chunks_mut::<3>().0) {
         let a = p >> 24;
         if a > 0 {
             for (i, v) in d.iter_mut().enumerate() {

@@ -430,10 +430,16 @@ pub fn on_lines(b: Rect, lines: &[Rect], whole: bool) -> Vec<Rect> {
         .collect()
 }
 
+/// Words as compared: no case, no accents, single spaces.
+pub fn plain(s: &str) -> String {
+    fold(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Rectangles of the pieces of a text (Windows gives one per run), joined
-/// into one rectangle per line, top to bottom.
+/// into one rectangle per line, top to bottom. A piece one pixel wide is
+/// the bare end of a range at the start of the next line, not text.
 pub fn merge_lines(rects: &[Rect]) -> Vec<Rect> {
-    let mut v: Vec<Rect> = rects.iter().copied().filter(|r| r.w > 0 && r.h > 0).collect();
+    let mut v: Vec<Rect> = rects.iter().copied().filter(|r| r.w > 1 && r.h > 0).collect();
     v.sort_by_key(|r| (r.y, r.x));
     let mut out: Vec<Rect> = Vec::new();
     for r in v {
@@ -575,8 +581,15 @@ mod tests {
             r(60, 100, 130, 20),
             r(60, 124, 90, 20),
             r(0, 0, 0, 0),
+            r(60, 148, 1, 20),
         ]);
         assert_eq!(got, vec![r(60, 100, 220, 20), r(60, 124, 90, 20)]);
+    }
+
+    #[test]
+    fn words_compare_without_case_accents_or_line_breaks() {
+        assert_eq!(plain("Hà Nội  mở\nthêm "), plain("HÀ NỘI mở thêm"));
+        assert_ne!(plain("lpha one"), plain("Alpha one"));
     }
 
     #[test]

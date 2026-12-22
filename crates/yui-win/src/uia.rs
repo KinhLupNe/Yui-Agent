@@ -6,6 +6,8 @@
 //! edit-like controls only, never for a password field or anything under
 //! one. Popup menus and owned dialogs of the same app are read first.
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
@@ -366,7 +368,7 @@ fn range_rects(r: &IUIAutomationTextRange) -> Vec<Rect> {
             let mut data = std::ptr::null_mut();
             if SafeArrayAccessData(a, &mut data).is_ok() {
                 let v = std::slice::from_raw_parts(data as *const f64, (hi - lo + 1) as usize);
-                for c in v.chunks_exact(4) {
+                for c in v.as_chunks::<4>().0 {
                     if c.iter().all(|n| n.is_finite()) {
                         out.push(Rect {
                             x: c[0].round() as i32,
@@ -395,6 +397,86 @@ fn passage(r: &IUIAutomationTextRange) -> Option<Passage> {
         text: text.split_whitespace().collect::<Vec<_>>().join(" "),
         lines,
     })
+}
+
+/// The first place in `rest` with the text, exactly where it stands.
+///
+/// Chromium does not count the breaks between blocks, so what its `FindText`
+/// answers lies one character too far for every block before the text: rows
+/// below it on a long page. So the answer is read back, and when it does not
+/// say the words asked for, the right place is looked for in the paragraphs
+/// before it (inside one paragraph nothing is miscounted). `Err` with the
+/// app's own answer when it is not found by `until`: no place is better than
+/// a wrong one.
+fn first_of(
+    rest: &IUIAutomationTextRange,
+    text: &str,
+    until: Instant,
+) -> Option<Result<IUIAutomationTextRange, IUIAutomationTextRange>> {
+    let words = BSTR::from(text);
+    let asked = aim::plain(text);
+    // More than asked: a range that runs on must not look right.
+    let most = text.encode_utf16().count() as i32 + 8;
+    // SAFETY: reads and moves of ranges of a live document.
+    unsafe {
+        let says = |r: &IUIAutomationTextRange| r.GetText(most).is_ok_and(|t| aim::plain(&t.to_string()) == asked);
+        // The last place in `within`, from the paragraph of `from` upwards.
+        let back = |from: &IUIAutomationTextRange, within: &IUIAutomationTextRange| {
+            let p = from.Clone().ok()?;
+            p.ExpandToEnclosingUnit(TextUnit_Paragraph).ok()?;
+            while Instant::now() < until {
+                let q = p.Clone().ok()?;
+                let past = q
+                    .CompareEndpoints(TextPatternRangeEndpoint_End, within, TextPatternRangeEndpoint_End)
+                    .ok()?;
+                if past > 0 {
+                    // Moves the start along when it lies past that end too.
+                    q.MoveEndpointByRange(TextPatternRangeEndpoint_End, within, TextPatternRangeEndpoint_End)
+                        .ok()?;
+                }
+                if let Ok(r) = q.FindText(&words, true, true)
+                    && says(&r)
+                {
+                    return Some(r);
+                }
+                if p.Move(TextUnit_Paragraph, -1).ok()? == 0 {
+                    return None;
+                }
+            }
+            None
+        };
+        let found = rest.FindText(&words, false, true).ok()?;
+        if says(&found) {
+            return Some(Ok(found));
+        }
+        let Some(mut at) = back(&found, rest) else {
+            return Some(Err(found));
+        };
+        // Stepping back can meet a later copy of the words first: then the
+        // part before it still holds another.
+        loop {
+            let Ok(before) = rest.Clone() else {
+                return Some(Err(found));
+            };
+            if before
+                .MoveEndpointByRange(TextPatternRangeEndpoint_End, &at, TextPatternRangeEndpoint_Start)
+                .is_err()
+            {
+                return Some(Err(found));
+            }
+            let Ok(sooner) = before.FindText(&words, false, true) else {
+                return Some(Ok(at));
+            };
+            match if says(&sooner) {
+                Some(sooner)
+            } else {
+                back(&sooner, &before)
+            } {
+                Some(r) => at = r,
+                None => return Some(Err(found)),
+            }
+        }
+    }
 }
 
 /// Which text the elements of the last read hold.
@@ -431,6 +513,7 @@ impl Uia {
     /// screen. `whole`: the full line(s) it stands on; `para`: its paragraph.
     pub fn find_text(&self, roots: &[RawNode], text: &str, whole: bool, para: bool) -> Vec<Passage> {
         const MOST: usize = 12;
+        let until = Instant::now() + Duration::from_millis(500);
         let mut out: Vec<Passage> = Vec::new();
         for d in self.documents(roots) {
             // SAFETY: text ranges of a live document; every failure ends
@@ -438,10 +521,11 @@ impl Uia {
             unsafe {
                 let Ok(rest) = d.DocumentRange() else { continue };
                 for _ in 0..MOST {
-                    let Ok(hit) = rest.FindText(&BSTR::from(text), false, true) else {
+                    let Some(got) = first_of(&rest, text, until) else {
                         break;
                     };
-                    if let Ok(r) = hit.Clone() {
+                    let (Ok(hit) | Err(hit)) = &got;
+                    if let Some(r) = got.as_ref().ok().and_then(|r| r.Clone().ok()) {
                         if para {
                             let _ = r.ExpandToEnclosingUnit(TextUnit_Paragraph);
                         } else if whole && passage(&r).is_some_and(|p| p.lines.len() == 1) {
@@ -454,7 +538,7 @@ impl Uia {
                         }
                     }
                     if rest
-                        .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &hit, TextPatternRangeEndpoint_End)
+                        .MoveEndpointByRange(TextPatternRangeEndpoint_Start, hit, TextPatternRangeEndpoint_End)
                         .is_err()
                     {
                         break;
@@ -475,7 +559,9 @@ impl Uia {
         let mut y = b.y + (step / 2).min(b.h / 2);
         while y < b.bottom() && out.len() < 40 {
             for d in &docs {
-                for x in [b.x + b.w / 4, b.x + b.w / 2, b.x + 6] {
+                // A short last line is met only near where lines start.
+                let start = out.iter().map(|p| p.lines[0].x + 4).min().unwrap_or(b.x + 6);
+                for x in [b.x + b.w / 4, b.x + b.w / 2, start.max(b.x + 2), b.x + b.w / 10] {
                     // SAFETY: a point query on a live document.
                     let got = unsafe {
                         d.RangeFromPoint(POINT { x, y }).and_then(|r| {
@@ -497,7 +583,11 @@ impl Uia {
                     if !out.iter().any(|o| o.lines == p.lines) {
                         out.push(p);
                     }
-                    break;
+                    // Beside a short line the nearest text is another line:
+                    // then the next point is tried too.
+                    if y >= l.y && y < l.bottom() {
+                        break;
+                    }
                 }
             }
             y += step;
